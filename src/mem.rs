@@ -42,6 +42,37 @@ pub fn readable(addr: usize, len: usize) -> bool {
     true
 }
 
+/// Wine's version (e.g. `10.0`), if the game is running under Wine (so: Proton on Linux or
+/// macOS) and not on Windows.
+#[must_use]
+pub fn wine_version() -> Option<String> {
+    use winapi::um::libloaderapi::{GetModuleHandleA, GetProcAddress};
+    // SAFETY: both names are NUL-terminated; ntdll is always loaded. Wine's ntdll exports
+    // `const char *wine_get_version(void)`, Windows' doesn't.
+    unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr());
+        if ntdll.is_null() {
+            return None;
+        }
+        let export = GetProcAddress(ntdll, c"wine_get_version".as_ptr());
+        if export.is_null() {
+            return None;
+        }
+        let get: extern "C" fn() -> *const std::ffi::c_char = std::mem::transmute(export);
+        let version = get();
+        if version.is_null() {
+            return Some(String::new());
+        }
+        Some(std::ffi::CStr::from_ptr(version).to_string_lossy().into_owned())
+    }
+}
+
+/// Whether the game is running under Wine.
+#[must_use]
+pub fn under_wine() -> bool {
+    wine_version().is_some()
+}
+
 /// # Safety
 /// `addr` must be readable for `size_of::<T>()` bytes, and those bytes a valid `T`.
 #[must_use]

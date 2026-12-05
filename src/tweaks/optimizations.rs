@@ -123,7 +123,7 @@ group! {
     tooltip: mark("While loading a world the game looks for thousands of optional data files that\n\
               don't exist. On Linux (Proton) each of those lookups is slow. This remembers what\n\
               is in each game data folder and answers them straight away, which can cut world\n\
-              load time by more than half there. Little difference on Windows."),
+              load time by more than half there. Does nothing on Windows."),
     members: { missing_files: MissingFilesTweak }
 }
 

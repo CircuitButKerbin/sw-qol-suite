@@ -5,7 +5,6 @@ use hudhook::imgui::{ImColor32, Ui};
 
 use super::{Frame, Group, Layer, Opt};
 use crate::i18n::mark;
-use crate::internals::mm_string;
 use crate::internals::vehicle::{self, BodySnap, M3, V3};
 use crate::overlay::{convex_hull, in_convex, Painter, Prim, ORANGE};
 use crate::tweaks::Defaults;
@@ -67,7 +66,7 @@ unsafe fn find_invisible(bodies: &[BodySnap]) -> Vec<Invisible> {
                 }
             }
             let name = if comp.def.name.trim().is_empty() { "(unnamed block)" } else { comp.def.name.as_str() };
-            let label = match mm_string::read(comp.addr + vehicle::off::COMP_CUSTOM_NAME, MAX_STRING).filter(|n| !n.trim().is_empty()) {
+            let label = match vehicle::custom_name(comp.addr, MAX_STRING).filter(|n| !n.trim().is_empty()) {
                 Some(custom) => format!("{name} \"{custom}\""),
                 None => name.to_owned(),
             };

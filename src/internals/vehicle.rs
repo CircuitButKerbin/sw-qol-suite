@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::ring::Ring;
-use super::{editor, mm_string};
+use super::{editor, mm_string, rtti};
 use crate::mem::{ok, rd, wr};
 
 /// Offsets (1.15.27).
@@ -29,7 +29,13 @@ pub mod off {
     pub const COMP_POS: usize = 0x18; // i32x3 voxel
     pub const COMP_MAT: usize = 0x30; // i32x9, the XML `r` attribute
     pub const COMP_DEF: usize = 0x58; // ptr definition (mirror variant)
-    pub const COMP_CUSTOM_NAME: usize = 0xa8; // mm_string, "custom_name"
+    // `c_scene_vehicle_component_base` ends here (0xa8 bytes), and so do the classes that add
+    // no fields to it: `.._block` and `.._basic`, i.e. every ordinary block. Nothing at or past
+    // this offset may be read from a component without checking its class.
+    pub const COMP_BASE_SIZE: usize = 0xa8;
+    /// `mm_string`, "`custom_name`": the one field `c_scene_vehicle_component_dynamic_base` (0xb8
+    /// bytes) adds. Read it with [`super::custom_name`].
+    pub const COMP_CUSTOM_NAME: usize = 0xa8;
 
     // definition
     pub const DEF_VARIANTS: usize = 0x0; // ptr[8], this definition's mirror variants, indexed by mirror bits
@@ -355,6 +361,27 @@ impl BodySnap {
         let (c0, c1, c2) = (col(0), col(1), col(2));
         ([c0[0], c1[0], c2[0], c0[1], c1[1], c2[1], c0[2], c1[2], c2[2]], t)
     }
+}
+
+/// The class that gives a component its custom name (and that everything with fields past
+/// [`off::COMP_BASE_SIZE`] derives from), as RTTI names it. It is a `struct` to the compiler,
+/// hence `AU`.
+const DYNAMIC_BASE: &str = ".?AUc_scene_vehicle_component_dynamic_base@@";
+
+/// The custom name of the component at `comp` (at most `max_len` bytes), if its class has one.
+///
+/// Ordinary blocks don't: their object ends where the name would start, so reading it there
+/// reads whatever follows the block in memory, or faults when nothing does (which Windows'
+/// heap allows and Wine's rarely shows).
+///
+/// # Safety
+/// `comp` must be a live component.
+#[must_use]
+pub unsafe fn custom_name(comp: usize, max_len: u32) -> Option<String> {
+    if !rtti::derives_from(comp, DYNAMIC_BASE) {
+        return None;
+    }
+    mm_string::read(comp + off::COMP_CUSTOM_NAME, max_len)
 }
 
 pub unsafe fn component_count(editor: usize) -> usize {

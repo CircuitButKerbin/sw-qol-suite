@@ -3,6 +3,7 @@
 #![allow(clippy::unreadable_literal)]
 
 pub mod clipboard;
+pub mod crash_notes;
 pub mod fonts;
 pub mod i18n;
 pub mod internals;
@@ -227,6 +228,13 @@ impl MainHud {
                 this.add_tweak::<VehicleFileTweak>(&process.region);
                 #[cfg(swqols_private)]
                 private::register(&mut this, &process.region);
+
+                // last, so the report can say what failed to load
+                let mut failed: Vec<&str> = this.errors.keys().map(String::as_str).collect();
+                failed.sort_unstable();
+                if let Err(e) = crash_notes::init(&process.region, &failed) {
+                    this.errors.entry("Crash report".to_owned()).or_default().push(e);
+                }
             },
             Err(err) => this.errors.entry("Process".to_owned()).or_default().push(err),
         }
@@ -480,6 +488,7 @@ impl MainHud {
         }
 
         if ok {
+            crash_notes::ejected();
             eject_safely();
         }
     }

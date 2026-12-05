@@ -335,7 +335,7 @@ impl ComponentPropertiesTweak {
         if ok(def) {
             ui.text(format!("definition @ {def:#x}  \"{}\"", read_string(def + vehicle::off::DEF_NAME).unwrap_or_default()));
         }
-        ui.text(format!("custom name \"{}\"", read_string(component + vehicle::off::COMP_CUSTOM_NAME).unwrap_or_default()));
+        ui.text(format!("custom name \"{}\"", vehicle::custom_name(component, MAX_STRING).unwrap_or_default()));
         ui.spacing();
         for (i, &el) in elements.iter().enumerate() {
             let Some((class, kind)) = class_of(el) else {
@@ -771,7 +771,7 @@ unsafe fn component_title(component: usize, comp_class: &str) -> String {
     let def: usize = rd(component + vehicle::off::COMP_DEF);
     let name = if ok(def) { read_string(def + vehicle::off::DEF_NAME).filter(|n| !n.trim().is_empty()) } else { None };
     let name = name.unwrap_or_else(|| comp_class.trim_start_matches("c_scene_vehicle_component_").to_owned());
-    match read_string(component + vehicle::off::COMP_CUSTOM_NAME).filter(|n| !n.trim().is_empty()) {
+    match vehicle::custom_name(component, MAX_STRING).filter(|n| !n.trim().is_empty()) {
         Some(custom) => format!("{name} \"{custom}\""),
         None => name,
     }

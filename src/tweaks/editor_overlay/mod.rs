@@ -42,6 +42,7 @@ use retour::GenericDetour;
 use super::settings::{translated_label, translated_tooltip};
 use super::{now_ms, Defaults, EditSection, EditorTool, Tweak, TweakConfig};
 use crate::i18n::{tr, tr1};
+use crate::internals::rtti;
 use crate::internals::vehicle::{component_count, read_bodies, BodySnap, DefInfo, V3};
 use crate::internals::{aob, editor};
 use crate::mem::{ok, FnSlot};
@@ -282,6 +283,8 @@ impl Tweak for EditorOverlayTweak {
         Self: Sized,
     {
         builder.set_category(Some("Editor"));
+        // the layers ask components for their class
+        rtti::set_image(builder.region.start_address, builder.region.start_address + builder.region.size);
 
         // Editor camera update, up to (not including) the `CMP byte [RCX+0xe1a]`
         // that the camera speed tweak patches.

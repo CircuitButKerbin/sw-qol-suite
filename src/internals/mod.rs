@@ -5,6 +5,7 @@
 //! Offsets are for 1.15.27 unless a module says otherwise.
 
 pub mod aob;
+pub mod crash_report;
 pub mod crt;
 pub mod editor;
 pub mod file_list;

@@ -12,6 +12,11 @@
 //! under [`ROOT`]) of a name that isn't in its folder's list fails right away; everything else
 //! goes to the system as before. A list is thrown away after [`TTL`], and when the game opens
 //! anything in that folder for writing, so a file that appears later is found.
+//!
+//! It only does anything under Wine. On Windows there is nothing to gain, and the hook on the
+//! C runtime's open that it needs would sit on the path of every file the game opens: a game
+//! that fails to open one of its own files tends to crash (it divides by the size of a music
+//! track it could not read, for one), so the suite stays out of the way there.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, CStr};
@@ -77,18 +82,26 @@ pub(crate) unsafe fn known_missing(name: *const c_char, mode: *const c_char) -> 
     folders.get(folder).is_some_and(|l| !l.names.contains(file))
 }
 
-pub struct MissingFilesTweak;
+pub struct MissingFilesTweak {
+    /// whether the shared `_fsopen` hook was asked for (only under Wine)
+    hooked: bool,
+}
 
 impl Member for MissingFilesTweak {
     fn attach<'b, 'r>(toggle: ToggleBuilder<'b, 'r>) -> Attached<'b, 'r, Self> {
+        if !crate::mem::under_wine() {
+            return Ok((Self { hooked: false }, toggle));
+        }
         super::crt_fsopen::acquire(toggle.builder().region)?;
 
-        Ok((Self, toggle.on_value_changed(|v| ENABLED.store(v, Ordering::Release))))
+        Ok((Self { hooked: true }, toggle.on_value_changed(|v| ENABLED.store(v, Ordering::Release))))
     }
 
     fn uninit(&mut self) -> anyhow::Result<()> {
         ENABLED.store(false, Ordering::Release);
-        super::crt_fsopen::release()?;
+        if self.hooked {
+            super::crt_fsopen::release()?;
+        }
         *FOLDERS.lock().unwrap_or_else(PoisonError::into_inner) = None;
         Ok(())
     }
