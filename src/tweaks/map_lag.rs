@@ -1,5 +1,4 @@
-use anyhow::Context;
-use memory_rs::generate_aob_pattern;
+use crate::internals::aob;
 
 use super::{Defaults, InjectAt, Tweak, TweakConfig};
 
@@ -21,13 +20,9 @@ impl Tweak for MapLagTweak {
         #[rustfmt::skip]
         let sleep_injection = builder.number_injection(
             // `Sleep(10)`
-            generate_aob_pattern![
-                0xB9, 0x0A, 0x00, 0x00, 0x00, // MOV        param_1,0xa (10)
-                0xFF, 0x15, _, _, _, _,       // CALL       qword ptr [->KERNEL32.DLL::Sleep]
-                0x48                          // MOV        ... (unimportant)
-            ],
+            &aob::MAP_SLEEP,
             InjectAt::StartOffset(1),
-        ).context("Error finding Sleep(10) addr")?;
+        )?;
 
         builder
             .slider(

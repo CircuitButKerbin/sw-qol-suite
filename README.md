@@ -34,9 +34,11 @@ swQolSuite is not a cheating/griefing tool, please do not request features that 
 
 ## Download
 For releases, see [Releases](../../releases).<br/>
-For dev builds: sign in to GitHub, go [here](https://github.com/HvTcCore/swQolSuite/actions/workflows/autobuild.yml?query=branch%3Axenograft+is%3Asuccess), click the latest one, scroll down to "Artifacts" and download it.<br/>
-Or download the latest at https://nightly.link/HvTcCore/swQolSuite/workflows/autobuild/xenograft<br/>
+For dev builds: sign in to GitHub, go [here](https://github.com/HvTcCore/swQolSuite/actions/workflows/autobuild.yml?query=branch%3Amain+is%3Asuccess), click the latest one, scroll down to "Artifacts" and download it.<br/>
+Or download the latest at https://nightly.link/HvTcCore/swQolSuite/workflows/autobuild/main<br/>
 Unzip and run swqols-inject.exe to run.
+
+To check that a download was built by this repository's GitHub workflow, run `gh attestation verify <file> -R HvTcCore/swQolSuite` on the zip, the DLL or the injector (needs the [GitHub CLI](https://cli.github.com)).
 
 ## Basic Usage
 Have Stormworks open and run the injector exe.<br/>

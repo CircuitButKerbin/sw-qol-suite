@@ -1,5 +1,4 @@
-use anyhow::Context;
-use memory_rs::generate_aob_pattern;
+use crate::internals::aob;
 
 use super::{Defaults, InjectAt, Tweak, TweakConfig};
 
@@ -19,14 +18,11 @@ impl Tweak for DevModeTweak {
         #[rustfmt::skip]
         let inject = builder.injection(
             // dev id check
-            generate_aob_pattern![
-                0x48, 0x39, 0x34, 0xd0, // CMP        qword ptr [RAX + RDX*0x8],RSI
-                0x74, _                 // JZ
-            ],
+            &aob::DEV_ID_CHECK,
             // replace the JZ with JNZ
             vec![0x75],
             InjectAt::StartOffset(4),
-        ).context("Error finding dev mode addr")?;
+        )?;
 
         builder
             .toggle("Dev Mode (reload main menu)", DEV_MODE_DEFAULTS)

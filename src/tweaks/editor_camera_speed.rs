@@ -1,11 +1,11 @@
-use std::{arch::asm, sync::atomic::Ordering};
+use std::{arch::naked_asm, sync::atomic::Ordering};
 
-use anyhow::Context;
+use crate::i18n::{tr, trf};
 use atomic_float::AtomicF32;
 use memory_rs::{
-    generate_aob_pattern,
     internal::injections::{Inject, Injection},
 };
+use crate::internals::aob;
 
 use super::{InjectAt, Tweak, TweakConfig};
 
@@ -46,29 +46,20 @@ impl Tweak for EditorCameraSpeedTweak {
         builder.set_category(Some("Editor"));
 
         // `xmm5 = param_1->shift_down ? 0.2 : 1.0`
-        #[rustfmt::skip]
-        let memory_pattern = generate_aob_pattern![
-            0x80, 0xb9, 0x1a, 0x0e, 0x00, 0x00, 0x00, // CMP      byte ptr [RCX + param_1->shift_down],0x0
-            0x74, 0x0a,                               // JZ       +0xA
-            0xf3, 0x0f, 0x10, 0x2d, _, _, _, _,       // MOVSS    XMM5,dword ptr [FLOAT_XXX]    = 0.2
-            0xeb, 0x08,                               // JMP      +0x8
-            0xf3, 0x0f, 0x10, 0x2d, _, _, _, _        // MOVSS    XMM5,dword ptr [FLOAT_XXX]    = 1.0
-        ];
 
         let mut speed_inject = builder
             .injection(
-                &memory_pattern,
+                &aob::EDITOR_CAMERA_SPEED,
                 {
                     // CALL custom_speed
                     let mut inject = vec![0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08];
-                    inject.extend_from_slice(&(custom_speed as usize).to_le_bytes());
+                    inject.extend_from_slice(&(custom_speed as *const () as usize).to_le_bytes());
                     // pad with NOP
-                    inject.resize(memory_pattern.size, 0x90);
+                    inject.resize(aob::EDITOR_CAMERA_SPEED.size(), 0x90);
                     inject
                 },
                 InjectAt::Start,
-            )
-            .context("Error finding editor camera speed addr")?;
+            )?;
 
         speed_inject.inject();
 
@@ -84,45 +75,42 @@ impl Tweak for EditorCameraSpeedTweak {
         })
     }
 
-    fn render(&mut self, ui: &hudhook::imgui::Ui) -> anyhow::Result<()> {
+    fn render_tool(&mut self, ui: &hudhook::imgui::Ui, tool: super::EditorTool) -> anyhow::Result<()> {
+        if tool != super::EditorTool::CameraSpeed {
+            return Ok(());
+        }
         ui.set_next_item_width(100.0);
-        ui.slider("Camera Base Speed", 0.1, 4.0, &mut self.base_speed);
+        ui.slider(tr("Camera Base Speed"), 0.1, 4.0, &mut self.base_speed);
         if ui.is_item_hovered() {
-            ui.tooltip_text(format!(
-                "(default: {DEFAULT_BASE_SPEED}, vanilla: {VANILLA_BASE_SPEED})"
-            ));
+            ui.tooltip_text(trf("(default: {}, vanilla: {})", &[&DEFAULT_BASE_SPEED, &VANILLA_BASE_SPEED]));
         }
 
         ui.set_next_item_width(100.0);
         ui.slider(
-            "Camera Shift Multiplier",
+            tr("Camera Shift Multiplier"),
             0.1,
             4.0,
             &mut self.shift_multiplier,
         );
         if ui.is_item_hovered() {
-            ui.tooltip_text(format!(
-                "(default: {DEFAULT_SHIFT_MULTIPLIER}, vanilla: {VANILLA_SHIFT_MULTIPLIER})"
-            ));
+            ui.tooltip_text(trf("(default: {}, vanilla: {})", &[&DEFAULT_SHIFT_MULTIPLIER, &VANILLA_SHIFT_MULTIPLIER]));
         }
 
         ui.set_next_item_width(100.0);
         ui.slider(
-            "Camera Ctrl Multiplier",
+            tr("Camera Ctrl Multiplier"),
             0.1,
             4.0,
             &mut self.control_multiplier,
         );
         if ui.is_item_hovered() {
-            ui.tooltip_text(format!(
-                "(default: {DEFAULT_CONTROL_MULTIPLIER}, vanilla: {VANILLA_CONTROL_MULTIPLIER})"
-            ));
+            ui.tooltip_text(trf("(default: {}, vanilla: {})", &[&DEFAULT_CONTROL_MULTIPLIER, &VANILLA_CONTROL_MULTIPLIER]));
         }
 
         // ui.set_next_item_width(100.0);
-        // ui.slider("Scroll Multiplier", 0.1, 4.0, &mut self.wheel_multiplier);
+        // ui.slider(tr("Scroll Multiplier"), 0.1, 4.0, &mut self.wheel_multiplier);
         // if ui.is_item_hovered() {
-        //     ui.tooltip_text(format!("(default: {DEFAULT_WHEEL_MULTIPLIER}, vanilla: {VANILLA_WHEEL_MULTIPLIER})"));
+        //     ui.tooltip_text(trf("(default: {}, vanilla: {})", &[&DEFAULT_WHEEL_MULTIPLIER, &VANILLA_WHEEL_MULTIPLIER]));
         // }
 
         // ui.text(format!("{}", self.current_speed));
@@ -205,14 +193,16 @@ impl Tweak for EditorCameraSpeedTweak {
     }
 }
 
-#[no_mangle]
-extern "stdcall" fn custom_speed() {
-    unsafe {
-        // put speed value in xmm5
-        asm!(
-            "",
-            in("xmm5") SPEED.load(Ordering::Acquire),
-            options(nostack),
-        );
-    }
+/// Called from the patched speed selection (see `speed_inject`), which expects the speed in
+/// XMM5 and nothing else changed. Naked, so that's all it does: a normal function gives no
+/// say over which registers hold what on return.
+///
+/// `AtomicF32` is a transparent wrapper round an `f32`, and an aligned 4 byte load is atomic.
+#[unsafe(naked)]
+extern "system" fn custom_speed() {
+    naked_asm!(
+        "movss xmm5, dword ptr [rip + {speed}]",
+        "ret",
+        speed = sym SPEED,
+    );
 }

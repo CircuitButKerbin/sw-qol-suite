@@ -3,7 +3,6 @@ use std::{borrow::Borrow, fmt, marker::PhantomData};
 use hudhook::imgui;
 use memory_rs::internal::{
     injections::{Inject, Injection},
-    memory::MemoryPattern,
     memory_region::MemoryRegion,
 };
 use num_traits::ToBytes;
@@ -11,18 +10,166 @@ use retour::GenericDetour;
 use serde::{Deserialize, Serialize};
 use settings::{slider::SliderBuilder, toggle::ToggleBuilder, SettingUntyped};
 
+use crate::internals::aob::Aob;
+
+pub mod component_properties;
+pub mod crt_fsopen;
 pub mod dev_mode;
+pub mod editor_destructor;
+pub mod editor_overlay;
+pub mod editor_paint;
 pub mod editor_camera_speed;
 pub mod editor_placement;
 pub mod editor_show_hidden;
 pub mod fast_loading_animations;
+pub mod fast_file_lookup;
+pub mod file_dialog;
+pub mod fast_node_merge;
+pub mod fast_path_strings;
+pub mod fast_sorted_insert;
+pub mod fast_translations;
 pub mod fullscreen;
+pub mod lazy_thumbnails;
 pub mod map_lag;
 pub mod microcontroller_size;
+pub mod missing_files;
 pub mod multithreaded_loading;
-pub mod property_editor;
+pub mod optimizations;
+pub mod paint_copy;
+pub mod profiler;
+pub mod scroll_list_culling;
 pub mod settings;
+pub mod mirror_fix;
 pub mod transform_edit;
+pub mod vehicle_file;
+
+/// Milliseconds since the system started (`GetTickCount64`): a cheap clock for "did this hook
+/// run recently".
+pub(crate) fn now_ms() -> u64 {
+    // SAFETY: no preconditions.
+    unsafe { winapi::um::sysinfoapi::GetTickCount64() }
+}
+
+/// Set by tweaks with their own interactive windows (shown while the main menu is closed) when
+/// the window is hovered or being edited, so input doesn't also go to the game.
+pub static OVERLAY_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`OVERLAY_WANTS_INPUT`] for the sign paint window (each window keeps its own, so one doesn't
+/// clear the other's).
+pub static SIGN_PAINT_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set while a swQolSuite modal (e.g. a disclaimer) is open: all input goes to it, not the game.
+pub static MODAL_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sections of the main window's "Editor Tools" tab. The tab is laid out by `lib.rs`; each tweak
+/// draws the sections it owns from `Tweak::render_tool`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorTool {
+    /// Rotation matrix of the component being placed.
+    PlacementTransform,
+    /// Contents of the "Camera Speed" node.
+    CameraSpeed,
+    /// The overlay on/off checkboxes.
+    Overlays,
+    /// Contents of the overlays' "Settings" node.
+    OverlaySettings,
+    /// The paint colour picker.
+    PaintColor,
+    /// Sign paint group selection.
+    PaintCopy,
+    /// Loading a vehicle from a file anywhere on disk.
+    VehicleFile,
+}
+
+/// The sections of the "Edit Tweaks" tab, in the order they're shown. Settings pick theirs with
+/// `.section(..)` on their builder; ones without go under "Other".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditSection {
+    /// Placing components: support/merge checks, hidden components.
+    Placement,
+    /// The placement transform and mirroring.
+    Transform,
+    /// Component properties.
+    Properties,
+    /// Microcontroller size and grid.
+    Microcontroller,
+    /// The editor overlays.
+    Overlays,
+}
+
+impl EditSection {
+    pub const ALL: [Self; 5] = [Self::Placement, Self::Transform, Self::Properties, Self::Microcontroller, Self::Overlays];
+
+    /// The section's heading (English; translated where it's drawn).
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Placement => crate::i18n::mark("Placement"),
+            Self::Transform => crate::i18n::mark("Transform"),
+            Self::Properties => crate::i18n::mark("Properties"),
+            Self::Microcontroller => crate::i18n::mark("Microcontroller"),
+            Self::Overlays => crate::i18n::mark("Overlays"),
+        }
+    }
+}
+
+/// Colour of [`text_link`]s.
+const LINK: [f32; 4] = [0.4, 0.7, 1.0, 1.0];
+
+/// `label` as a link: clicking it opens `url` in the user's browser (Dear `ImGui`'s
+/// `TextLinkOpenURL`, which this imgui version lacks). Underlined while the mouse is over it,
+/// with the address as a tooltip.
+pub fn text_link(ui: &imgui::Ui, label: &str, url: &'static str) {
+    ui.text_colored(LINK, label);
+    if ui.is_item_hovered() {
+        let (min, max) = (ui.item_rect_min(), ui.item_rect_max());
+        ui.get_window_draw_list().add_line([min[0], max[1]], [max[0], max[1]], LINK).build();
+        ui.set_mouse_cursor(Some(imgui::MouseCursor::Hand));
+        ui.tooltip_text(url);
+    }
+    if ui.is_item_clicked() {
+        open_url(url);
+    }
+}
+
+/// Opens a web address in the user's browser. Only `http(s)` addresses, so this can't be made
+/// to run anything else.
+pub fn open_url(url: &'static str) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+    // on a thread of its own: starting the browser can take a moment, and this is called from
+    // the render thread
+    let _ = std::thread::Builder::new().name("swqols open url".to_owned()).spawn(move || {
+        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+        let (verb, url) = (wide("open"), wide(url));
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        unsafe {
+            winapi::um::shellapi::ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                url.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                winapi::um::winuser::SW_SHOWNORMAL,
+            );
+        }
+    });
+}
+
+/// A horizontal separator with a label on its left (Dear `ImGui`'s `SeparatorText`, which this
+/// imgui version lacks).
+pub fn separator_text(ui: &imgui::Ui, label: &str) {
+    ui.spacing();
+    ui.text_disabled(label);
+    ui.same_line();
+    let [x, y] = ui.cursor_screen_pos();
+    let right = ui.window_pos()[0] + ui.window_content_region_max()[0];
+    let mid = y + ui.text_line_height() * 0.5;
+    let colour = ui.style_color(imgui::StyleColor::Separator);
+    ui.get_window_draw_list().add_line([x, mid], [right.max(x + 40.0), mid], colour).build();
+    ui.new_line();
+}
 
 pub trait TweakConfig {
     const CONFIG_ID: &'static str;
@@ -41,11 +188,8 @@ pub trait Tweak {
         Ok(())
     }
 
-    fn render_category(
-        &mut self,
-        _ui: &hudhook::imgui::Ui,
-        _category: Option<&str>,
-    ) -> anyhow::Result<()> {
+    /// Draw this tweak's part of an "Editor Tools" section (most tweaks have none).
+    fn render_tool(&mut self, _ui: &hudhook::imgui::Ui, _tool: EditorTool) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -65,32 +209,27 @@ pub trait Tweak {
     }
 }
 
-#[derive(Debug)]
-pub enum ScanAOBSingleError {
-    Error(anyhow::Error),
-    NoMatches,
-    MultipleMatches,
-}
+/// What [`Member::attach`] returns: the member, and the toggle with the member's patches added.
+pub type Attached<'b, 'r, T> = anyhow::Result<(T, ToggleBuilder<'b, 'r>)>;
 
-pub trait MemoryRegionExt {
-    fn scan_aob_single(
-        &self,
-        pat: &memory_rs::internal::memory::MemoryPattern,
-    ) -> anyhow::Result<usize>;
-}
+/// A tweak without a toggle of its own: one of several that a single toggle switches together
+/// (see `optimizations.rs`).
+pub trait Member: Sized {
+    /// Finds the code the tweak patches, and adds what switches it (injections, detours, a
+    /// listener) to `toggle`.
+    fn attach<'b, 'r>(toggle: ToggleBuilder<'b, 'r>) -> Attached<'b, 'r, Self>;
 
-impl MemoryRegionExt for MemoryRegion {
-    fn scan_aob_single(
-        &self,
-        pat: &memory_rs::internal::memory::MemoryPattern,
-    ) -> anyhow::Result<usize> {
-        let matches = self.scan_aob_all_matches(pat)?;
+    /// Further settings of the tweak's own (sliders), added below the toggle.
+    fn settings(_builder: &mut TweakBuilder) -> anyhow::Result<()> {
+        Ok(())
+    }
 
-        match matches.len() {
-            0 => anyhow::bail!("No Matches"),
-            1 => Ok(matches[0]),
-            _ => anyhow::bail!("Multiple Matches"),
-        }
+    fn uninit(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn constant_render(&mut self, _ui: &hudhook::imgui::Ui) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 
@@ -138,12 +277,26 @@ impl TweakWrapper {
         Ok(())
     }
 
-    pub fn render_category(
-        &mut self,
-        ui: &hudhook::imgui::Ui,
-        category: Option<&str>,
-    ) -> anyhow::Result<()> {
-        self.inner.render_category(ui, category)
+    /// Whether any of this tweak's settings are in `section` (`None`: in no section).
+    #[must_use]
+    pub fn has_section(&self, section: Option<EditSection>) -> bool {
+        self.settings.iter().any(|s| s.section() == section)
+    }
+
+    /// The settings in `section` (`None`: those in no section, followed by the tweak's own UI).
+    pub fn render_section(&mut self, ui: &hudhook::imgui::Ui, section: Option<EditSection>) -> anyhow::Result<()> {
+        for t in self.settings.iter_mut().filter(|s| s.section() == section) {
+            t.render(ui)?;
+        }
+        if section.is_none() {
+            self.inner.render(ui)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn render_tool(&mut self, ui: &hudhook::imgui::Ui, tool: EditorTool) -> anyhow::Result<()> {
+        self.inner.render_tool(ui, tool)
     }
 
     pub fn constant_render(&mut self, ui: &hudhook::imgui::Ui) -> anyhow::Result<()> {
@@ -216,45 +369,29 @@ impl<'b> TweakBuilder<'b> {
         self.category = category.map(Into::into);
     }
 
-    pub fn injection(
-        &self,
-        scan_pattern: impl Borrow<MemoryPattern>,
-        inject: Vec<u8>,
-        at: InjectAt,
-    ) -> anyhow::Result<Injection> {
-        let scan_pattern = scan_pattern.borrow();
-        let addr = self.region.scan_aob_single(scan_pattern)?;
-        let entry = match at {
-            InjectAt::Start => addr,
-            InjectAt::StartOffset(ofs) => addr.wrapping_add_signed(ofs),
-            InjectAt::End => addr + scan_pattern.size - inject.len(),
-            InjectAt::EndOffset(ofs) => {
-                (addr + scan_pattern.size - inject.len()).wrapping_add_signed(ofs)
-            },
-        };
+    /// An injection of `inject` over the code `aob` finds (not applied yet).
+    pub fn injection(&self, aob: &Aob, inject: Vec<u8>, at: InjectAt) -> anyhow::Result<Injection> {
+        let entry = self.injection_entry(aob, inject.len(), at)?;
         Ok(Injection::new(entry, inject))
     }
 
-    pub fn number_injection<N: ToBytes + Default>(
-        &self,
-        scan_pattern: impl Borrow<MemoryPattern>,
-        at: InjectAt,
-    ) -> anyhow::Result<NumberInjection<N>> {
-        let scan_pattern = scan_pattern.borrow();
+    /// An injection of a number over (part of) the code `aob` finds (not applied yet).
+    pub fn number_injection<N: ToBytes + Default>(&self, aob: &Aob, at: InjectAt) -> anyhow::Result<NumberInjection<N>> {
         let placeholder_inject = N::default().to_le_bytes().as_ref().to_vec();
-        let addr = self.region.scan_aob_single(scan_pattern)?;
-        let entry = match at {
+        let entry = self.injection_entry(aob, placeholder_inject.len(), at)?;
+        Ok(NumberInjection::new(Injection::new(entry, placeholder_inject)))
+    }
+
+    /// Address `len` bytes get injected at, for the code `aob` finds.
+    fn injection_entry(&self, aob: &Aob, len: usize, at: InjectAt) -> anyhow::Result<usize> {
+        let addr = aob.find(self.region)?;
+        let size = aob.size();
+        Ok(match at {
             InjectAt::Start => addr,
             InjectAt::StartOffset(ofs) => addr.wrapping_add_signed(ofs),
-            InjectAt::End => addr + scan_pattern.size - placeholder_inject.len(),
-            InjectAt::EndOffset(ofs) => {
-                (addr + scan_pattern.size - placeholder_inject.len()).wrapping_add_signed(ofs)
-            },
-        };
-        Ok(NumberInjection::new(Injection::new(
-            entry,
-            placeholder_inject,
-        )))
+            InjectAt::End => addr + size - len,
+            InjectAt::EndOffset(ofs) => (addr + size - len).wrapping_add_signed(ofs),
+        })
     }
 
     #[must_use]

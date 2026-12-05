@@ -1,44 +1,64 @@
 use std::{
-    arch::asm,
-    sync::atomic::{AtomicBool, Ordering},
+    arch::naked_asm,
+    sync::{
+        atomic::{AtomicBool, AtomicPtr, Ordering},
+        Mutex, PoisonError,
+    },
 };
 
-use anyhow::Context;
+use crate::i18n::tr;
 use hudhook::imgui::Key;
 use memory_rs::{
-    generate_aob_pattern,
     internal::injections::{Inject, Injection},
 };
-use retour::GenericDetour;
+use crate::internals::aob;
 
-use crate::types::{ComponentBase, GameStateEditor, Transform};
+use crate::internals::editor::{self, GameStateEditor, Transform};
+use crate::internals::vehicle::{self, ComponentBase};
 
-use super::{Defaults, InjectAt, MemoryRegionExt, Tweak, TweakConfig};
+use super::{Defaults, EditSection, InjectAt, Tweak, TweakConfig};
+use crate::mem::{call_target, ok, rd, wr, FnSlot};
 
 const EDIT_TRANSFORM_DEFAULTS: Defaults<bool> = Defaults::new(true, false);
 const SHIFT_COPY_TRANSFORM_DEFAULTS: Defaults<bool> = Defaults::new(true, false);
+const WORLD_MIRROR_KEYS_DEFAULTS: Defaults<bool> = Defaults::new(true, false);
 
-type UpdateQuaternionFn = extern "fastcall" fn(*mut Transform);
-type EditorDestructorFn = extern "fastcall" fn(*mut GameStateEditor, *mut ());
-type SetPlacingComponentFn = extern "fastcall" fn(*mut GameStateEditor, *mut ());
+type UpdateQuaternionFn = extern "system" fn(*mut Transform);
+type SetPlacingComponentFn = extern "system" fn(*mut GameStateEditor, *mut ());
+/// `set_mirror(group, bits)`: mirrors the placement group to `bits` (x=1, y=2, z=4).
+type SetPlacementMirrorFn = extern "system" fn(usize, u8);
 
-static mut UPDATE_QUATERNION_FN: Option<UpdateQuaternionFn> = None;
-static mut EDITOR_DESTRUCTOR_FN: Option<EditorDestructorFn> = None;
-static mut SET_PLACING_COMPONENT_FN: Option<SetPlacingComponentFn> = None;
+static UPDATE_QUATERNION_FN: FnSlot<UpdateQuaternionFn> = FnSlot::new();
+static SET_PLACING_COMPONENT_FN: FnSlot<SetPlacingComponentFn> = FnSlot::new();
+/// Optional: without it the Flip buttons are disabled.
+static SET_PLACEMENT_MIRROR_FN: FnSlot<SetPlacementMirrorFn> = FnSlot::new();
 
-static mut TRANSFORM: Option<*mut Transform> = None;
+/// The editor's placement transform, once the game has updated it (null until then, and again
+/// after the editor is destroyed). Set by the game thread, used by the render callback.
+static TRANSFORM: AtomicPtr<Transform> = AtomicPtr::new(std::ptr::null_mut());
 static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
 static FORCE_UPDATE_NEXT_TICK: AtomicBool = AtomicBool::new(false);
 static DISABLE_NEXT_TICK: AtomicBool = AtomicBool::new(false);
 
 // Matrix eyedropped via Shift+Ctrl+Click, applied to the placement in constant_render.
-static mut PENDING_MATRIX: [i32; 9] = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+static PENDING_MATRIX: Mutex<[i32; 9]> = Mutex::new([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 static PENDING_APPLY: AtomicBool = AtomicBool::new(false);
 
 // Whether "Placement Transform Editing" is enabled. "Shift Copies Transform" depends
 // on it (it sets TRANSFORM and handles non-orthonormal matrices), so its toggle is
 // greyed out when this is off. Initialised to the Placement tweak's default.
 static PLACEMENT_EDITING_ENABLED: AtomicBool = AtomicBool::new(EDIT_TRANSFORM_DEFAULTS.default);
+
+/// Called by the shared editor destructor hook (`editor_destructor.rs`): the placement
+/// transform lives in the editor, so forget it.
+pub(crate) fn on_editor_destroyed(_editor: usize) {
+    TRANSFORM.store(std::ptr::null_mut(), Ordering::Release);
+}
+
+fn transform() -> Option<*mut Transform> {
+    let tr = TRANSFORM.load(Ordering::Acquire);
+    (!tr.is_null()).then_some(tr)
+}
 
 pub struct TransformEditTweak {
     disable_quaternion_slerp: bool,
@@ -63,7 +83,7 @@ impl TransformEditTweak {
     }
 
     fn reset_transform(&mut self) {
-        if let Some(tr) = unsafe { TRANSFORM } {
+        if let Some(tr) = transform() {
             #[allow(clippy::cast_precision_loss)]
             unsafe {
                 (*tr).rotation_mat3i_cur = [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -76,10 +96,8 @@ impl TransformEditTweak {
     }
 
     fn force_update_quaternion() {
-        unsafe {
-            if let (Some(update_quaternion), Some(tr)) = (UPDATE_QUATERNION_FN, TRANSFORM) {
-                update_quaternion(tr);
-            }
+        if let (Some(update_quaternion), Some(tr)) = (UPDATE_QUATERNION_FN.try_get(), transform()) {
+            update_quaternion(tr);
         }
     }
 }
@@ -97,192 +115,86 @@ impl Tweak for TransformEditTweak {
         builder.set_category(Some("Editor"));
 
         let update_quaternion_detour = unsafe {
-            #[no_mangle]
-            extern "fastcall" fn update_quaternion_hook(tr: *mut Transform) {
+            extern "system" fn update_quaternion_hook(tr: *mut Transform) {
                 unsafe {
-                    let update_quaternion: UpdateQuaternionFn =
-                        UPDATE_QUATERNION_FN.unwrap_unchecked();
-                    update_quaternion(tr);
+                    UPDATE_QUATERNION_FN.get()(tr);
 
                     #[allow(clippy::cast_precision_loss)]
                     if !is_orthonormal(&(*tr).rotation_mat3i_cur) {
                         (*tr).rotation_mat3f_cur = (*tr).rotation_mat3i_cur.map(|i| i as _);
                     }
-                    TRANSFORM = Some(tr);
+                    TRANSFORM.store(tr, Ordering::Release);
                 }
             }
 
             // update quaternion function
-            #[rustfmt::skip]
-            let memory_pattern = generate_aob_pattern![
-                0x40, 0x53,                                                // PUSH       RBX
-                0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00,                  // SUB        RSP,0x80
-                0x48, 0x8b, 0x05, _, _, _, _,                              // MOV        RAX,qword ptr _
-                0x48, 0x33, 0xc4,                                          // XOR        RAX,RSP
-                0x48, 0x89, 0x44, 0x24, 0x70,                              // MOV        qword ptr [RSP + local_18],RAX
-                0x48, 0x8b, 0xd9,                                          // MOV        RBX,transform
-                0xc7, 0x81, 0x1c, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 // MOV        dword ptr [RCX + transform->field33_0x11c],0x0
+            let update_quaternion_fn_addr = aob::UPDATE_QUATERNION.find(builder.region)?;
 
-            ];
-            let update_quaternion_fn_addr = builder
-                .region
-                .scan_aob_single(&memory_pattern)
-                .context("Error finding update_quaternion addr")?;
-
-            let det = GenericDetour::new(
-                std::mem::transmute::<usize, UpdateQuaternionFn>(update_quaternion_fn_addr),
-                update_quaternion_hook,
-            )?;
-            UPDATE_QUATERNION_FN = Some(std::mem::transmute::<&(), UpdateQuaternionFn>(
-                det.trampoline(),
-            ));
-
-            det
-        };
-
-        let editor_destructor_detour = unsafe {
-            #[no_mangle]
-            extern "fastcall" fn editor_destructor_hook(
-                editor: *mut GameStateEditor,
-                param_2: *mut (),
-            ) {
-                unsafe {
-                    TRANSFORM = None;
-                    let editor_destructor: EditorDestructorFn =
-                        EDITOR_DESTRUCTOR_FN.unwrap_unchecked();
-                    editor_destructor(editor, param_2);
-                }
-            }
-
-            // vehicle editor destructor
-            #[rustfmt::skip]
-            #[allow(unused_parens)]
-            let memory_pattern = generate_aob_pattern![
-                0x48, 0x89, 0x5c, 0x24, 0x08,         // MOV        qword ptr [RSP + local_res8],RBX
-                0x57,                                 // PUSH       RDI
-                0x48, 0x83, 0xec, 0x20,               // SUB        RSP,0x20
-                0x8b, 0xda,                           // MOV        EBX,param_2
-                0x48, 0x8b, 0xf9,                     // MOV        RDI,param_1
-                0xe8, _, _, _, _,                     // CALL       _
-                0xf6, 0xc3, 0x01,                     // TEST       BL,0x1
-                0x74, _,                              // JZ         _
-                0xba, 0xf8, 0x9c, 0x00, 0x00          // MOV        param_2,0x9cf0 on =>1.15.8
-            ];
-            let editor_destructor_fn_addr = builder
-                .region
-                .scan_aob_single(&memory_pattern)
-                .context("Error finding editor_destructor addr")?;
-
-            let det = GenericDetour::new(
-                std::mem::transmute::<usize, EditorDestructorFn>(editor_destructor_fn_addr),
-                editor_destructor_hook,
-            )?;
-            EDITOR_DESTRUCTOR_FN = Some(std::mem::transmute::<&(), EditorDestructorFn>(
-                det.trampoline(),
-            ));
-
-            det
+            // enabled by the "Placement Transform Editing" toggle
+            UPDATE_QUATERNION_FN.detour(update_quaternion_fn_addr, update_quaternion_hook)?
         };
 
         #[rustfmt::skip]
         let disable_quaternion_slerp_injection = builder.injection(
             // call that sets display matrix to interpolated quaternion
-            generate_aob_pattern![
-                0x48, 0x8d, 0x93, 0xc0, 0x00, 0x00, 0x00, // LEA        RDX,[RBX + 0xc0]
-                0x48, 0x8d, 0x4c, 0x24, 0x20,             // LEA        RCX,[RSP + 0x20]
-                0xe8, _, _, _, _                          // CALL       quaternion_to_matrix3f
-            ],
+            &aob::QUATERNION_SLERP_COPY,
             // NOP the CALL
             vec![0x90; 5],
             InjectAt::End,
-        ).context("Error finding quaternion slerp copy addr")?;
+        )?;
 
         // EAX here ends up being an increment count for a loop
         // but some matrices cause it to calculate 0 so the loop hangs
-        #[rustfmt::skip]
-        let memory_pattern = generate_aob_pattern![
-            0x41, 0x03, 0xc6,       // ADD        EAX,R14D
-            0x8b, 0x4d, 0x18,       // MOV        ECX,dword ptr [RBP + 0x18]
-            0x41, 0x0f, 0xaf, 0xc9, // IMUL       ECX,R9D
-            0x03, 0xc1,             // ADD        EAX,ECX
-            0x99,                   // CDQ
-            0x33, 0xc2,             // XOR        EAX,EDX
-            0x2b, 0xc2              // SUB        EAX,EDX
-        ];
 
         let mut safety_check_inject = builder
             .injection(
-                &memory_pattern,
+                &aob::ROTATION_STEP_COUNT,
                 {
                     // CALL safety_check
                     let mut inject = vec![0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08];
-                    inject.extend_from_slice(&(safety_check as usize).to_le_bytes());
+                    inject.extend_from_slice(&(safety_check as *const () as usize).to_le_bytes());
                     // pad with NOP
-                    inject.resize(memory_pattern.size, 0x90);
+                    inject.resize(aob::ROTATION_STEP_COUNT.size(), 0x90);
                     inject
                 },
                 InjectAt::Start,
-            )
-            .context("Error finding safety check addr")?;
+            )?;
 
         safety_check_inject.inject();
 
-        #[rustfmt::skip]
-        let memory_pattern = generate_aob_pattern![
-            0x48, 0x8b, 0x51, 0x58,      // MOV        RDX,qword ptr [RCX + 0x58]  (component is in RCX now)
-            0x48, 0x8b, 0x12,            // MOV        RDX,qword ptr [RDX]
-            0x48, 0x8b, 0xce,            // MOV        RCX,RSI                      (RSI = editor)
-            0xe8, _, _, _, _,            // CALL       set_placing_component
-            0x48, 0x8b, 0x4c, 0x24, 0x68 // MOV        RCX,qword ptr [RSP + 0x68]
-        ];
 
         #[rustfmt::skip]
         let hook_ctrl_click_injection = builder
             .injection(
-                &memory_pattern,
+                &aob::CTRL_CLICK_EYEDROP,
                 {
                     let mut inject = vec![
                         0x48, 0x8b, 0xd6, // MOV  RDX,RSI   (editor)
                         0x48, 0xb8,       // MOV  RAX,imm64
                     ];
-                    inject.extend_from_slice(&(hook_ctrl_click as usize).to_le_bytes());
+                    inject.extend_from_slice(&(hook_ctrl_click as *const () as usize).to_le_bytes());
                     inject.extend_from_slice(&[0xff, 0xd0]); // CALL RAX
                     inject.extend_from_slice(&[0x48, 0x8b, 0x4c, 0x24, 0x68]); // MOV RCX,[RSP+0x68]
                     // pad with NOP
-                    inject.resize(memory_pattern.size, 0x90);
+                    inject.resize(aob::CTRL_CLICK_EYEDROP.size(), 0x90);
                     inject
                 },
                 InjectAt::Start,
-            )
-            .context("Error finding ctrl click addr")?;
+            )?;
 
+        // SAFETY: the pattern (not yet overwritten by the injection) ends with
+        // `CALL set_placing_component` followed by a 5 byte MOV, so that's where the call is.
         unsafe {
-            let set_placing_component_fn_addr =
-                (hook_ctrl_click_injection.entry_point + memory_pattern.size - 5)
-                    .wrapping_add_signed(
-                        *((hook_ctrl_click_injection.entry_point + memory_pattern.size - 5 - 4)
-                            as *const i32) as isize,
-                    );
-
-            SET_PLACING_COMPONENT_FN = Some(std::mem::transmute::<usize, SetPlacingComponentFn>(
-                set_placing_component_fn_addr,
-            ));
+            let call = hook_ctrl_click_injection.entry_point + aob::CTRL_CLICK_EYEDROP.size() - 10;
+            SET_PLACING_COMPONENT_FN.set(call_target(call)?);
         }
 
         builder
-            .toggle("Shift Copies Transform", SHIFT_COPY_TRANSFORM_DEFAULTS)
-            .tooltip("If enabled, holding Shift while using Ctrl+Click to eyedrop component will copy the component's transform.\nRequires Placement Transform Editing to be enabled.")
-            .config_key("shift_copies_transform")
-            .injection(hook_ctrl_click_injection, false)
-            .disabled_when(|| !PLACEMENT_EDITING_ENABLED.load(Ordering::Acquire))
-            .build()?;
-
-        builder
             .toggle("Placement Transform Editing", EDIT_TRANSFORM_DEFAULTS)
+            .section(EditSection::Transform)
             .tooltip("If enabled, allows editing the placement transform.\nA grid of numbers allow you to edit the 3x3 rotation matrix of the component being placed (same as in xml).\nYou can also increment (or hold Alt to decrement) using Numpad 1-9 (make sure NumLock is on).\nNumpad 0 resets the matrix.\n(You may have to rotate a component in-editor once before it works)")
             .config_key("placement_transform_editing")
             .detour(update_quaternion_detour, false)
-            .detour(editor_destructor_detour, false)
             .on_value_changed(|enabled| {
                 PLACEMENT_EDITING_ENABLED.store(enabled, Ordering::Release);
                 if !enabled {
@@ -291,6 +203,63 @@ impl Tweak for TransformEditTweak {
                 }
             })
             .build()?;
+
+        builder
+            .toggle("Shift Copies Transform", SHIFT_COPY_TRANSFORM_DEFAULTS)
+            .section(EditSection::Transform)
+            .tooltip("If enabled, holding Shift while using Ctrl+Click to eyedrop component will copy the component's transform.\nRequires Placement Transform Editing to be enabled.")
+            .config_key("shift_copies_transform")
+            .injection(hook_ctrl_click_injection, false)
+            .disabled_when(|| !PLACEMENT_EDITING_ENABLED.load(Ordering::Acquire))
+            .build()?;
+
+
+        // only the Flip buttons need it, so don't fail the tweak without it
+        if let Ok(addr) = aob::SET_PLACEMENT_MIRROR.find(builder.region) {
+            // SAFETY: the pattern matches the entry of `set_mirror(group, bits)`.
+            unsafe { SET_PLACEMENT_MIRROR_FN.set(addr) };
+
+            // The mirror keys: replace each handler's body (everything after "was the key just
+            // pressed") with `hook_mirror_key(editor, axis)`. The body ends in a call at the
+            // same stack depth, so the stack is aligned for ours, and nothing in volatile
+            // registers is used after it.
+            let mirror_key_injection = |aob: &aob::Aob, axis: u8| {
+                #[rustfmt::skip]
+                let mut inject = vec![
+                    0x48, 0x8b, 0xcf,             // MOV  RCX,RDI   (editor)
+                    0xba, axis, 0x00, 0x00, 0x00, // MOV  EDX,axis
+                    0x48, 0xb8,                   // MOV  RAX,imm64
+                ];
+                inject.extend_from_slice(&(hook_mirror_key as *const () as usize).to_le_bytes());
+                inject.extend_from_slice(&[0xff, 0xd0]); // CALL RAX
+                inject.resize(aob.size(), 0x90); // pad with NOP
+                builder.injection(aob, inject, InjectAt::Start)
+            };
+            // optional too: without them Shift+key just does the game's mirror
+            let injections = [(&aob::MIRROR_KEY_X, 0), (&aob::MIRROR_KEY_Y, 1), (&aob::MIRROR_KEY_Z, 2)]
+                .into_iter()
+                .map(|(aob, axis)| mirror_key_injection(aob, axis))
+                .collect::<anyhow::Result<Vec<_>>>();
+            match injections {
+                Ok(injections) => {
+                    let mut toggle = builder
+                        .toggle("Shift Mirrors Globally", WORLD_MIRROR_KEYS_DEFAULTS)
+                        .section(EditSection::Transform)
+                        .tooltip("Holding while using mirror keys mirrors the transform globally.\nRequires Placement Transform Editing to be enabled.")
+                        .config_key("shift_mirror_keys_flip_world_axes")
+                        .disabled_when(|| !PLACEMENT_EDITING_ENABLED.load(Ordering::Acquire));
+                    for injection in injections {
+                        toggle = toggle.injection(injection, false);
+                    }
+                    toggle.build()?;
+                },
+                Err(e) => hudhook::tracing::warn!("transform edit: {e}; the mirror keys won't flip world axes"),
+            }
+        }
+
+        // shared with the connection overlay; see editor_destructor.rs. Last, so a failure
+        // above can't leave a user that's never released.
+        super::editor_destructor::acquire(builder.region)?;
 
         Ok(Self {
             disable_quaternion_slerp: false,
@@ -301,25 +270,29 @@ impl Tweak for TransformEditTweak {
 
     fn uninit(&mut self) -> anyhow::Result<()> {
         self.reset_transform();
+        super::editor_destructor::release()?;
 
         Ok(())
     }
 
-    fn render_category(
-        &mut self,
-        ui: &hudhook::imgui::Ui,
-        category: Option<&str>,
-    ) -> anyhow::Result<()> {
-        if category.is_none() {
-            if let Some(tr) = unsafe { TRANSFORM } {
-                ui.separator();
-                ui.text("Editor Placement Transform");
-                if ui.is_item_hovered() {
-                    ui.tooltip_text("These numbers represent the rotation matrix of the component being placed (same as in XML).\nYou can also increment (or hold Alt to decrement) using the Numpad (make sure NumLock is on).\nNumpad 0 resets the matrix.");
-                }
-
+    fn render_tool(&mut self, ui: &hudhook::imgui::Ui, tool: super::EditorTool) -> anyhow::Result<()> {
+        if tool == super::EditorTool::PlacementTransform {
+            ui.text(tr("Placement Transform"));
+            if ui.is_item_hovered() {
+                ui.tooltip_text(tr("These numbers represent the rotation matrix of the component being placed (same as in XML).\nYou can also increment (or hold Alt to decrement) using the Numpad (make sure NumLock is on).\nNumpad 0 resets the matrix."));
+            }
+            if transform().is_none() {
+                ui.text_disabled(if PLACEMENT_EDITING_ENABLED.load(Ordering::Acquire) {
+                    tr("Rotate a component in the editor once to start.")
+                } else {
+                    tr("Enable Placement Transform Editing in Edit Tweaks.")
+                });
+            }
+            if let Some(tr) = transform() {
                 let mut next = unsafe { (*tr).rotation_mat3i_cur };
                 let mut changed = false;
+                // left edge of each column's input, so the flip buttons line up under them
+                let mut col_x = [0.0f32; 3];
 
                 #[allow(clippy::identity_op)]
                 for r in 0..3 {
@@ -330,6 +303,7 @@ impl Tweak for TransformEditTweak {
                     {
                         changed = true;
                     }
+                    col_x[0] = ui.item_rect_min()[0];
                     ui.same_line();
                     ui.set_next_item_width(80.0);
                     if ui
@@ -338,6 +312,7 @@ impl Tweak for TransformEditTweak {
                     {
                         changed = true;
                     }
+                    col_x[1] = ui.item_rect_min()[0];
                     ui.same_line();
                     ui.set_next_item_width(80.0);
                     if ui
@@ -346,7 +321,37 @@ impl Tweak for TransformEditTweak {
                     {
                         changed = true;
                     }
+                    col_x[2] = ui.item_rect_min()[0];
                 }
+                // Flip buttons, one under each column: mirror along that world axis.
+                let can_flip = SET_PLACEMENT_MIRROR_FN.try_get().is_some();
+                let labels = [crate::i18n::tr("Flip X"), crate::i18n::tr("Flip Y"), crate::i18n::tr("Flip Z")];
+                let disabled = ui.begin_disabled(!can_flip);
+                for (c, label) in labels.iter().enumerate() {
+                    if c > 0 {
+                        ui.same_line();
+                        let y = ui.cursor_screen_pos()[1];
+                        ui.set_cursor_screen_pos([col_x[c], y]);
+                    }
+                    if ui.button_with_size(format!("{label}###flip{c}"), [80.0, 0.0]) {
+                        // SAFETY: `tr` is the live editor's placement transform (cleared when
+                        // the editor is destroyed), and this runs on the game's thread.
+                        let editor = (tr as usize).wrapping_sub(editor::off::ED_PLACE_TRANSFORM);
+                        if let Some(flipped) = unsafe { flip_world_axis(editor, &next, c) } {
+                            next = flipped;
+                            changed = true;
+                        }
+                    }
+                    if ui.is_item_hovered_with_flags(hudhook::imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
+                        ui.tooltip_text(if can_flip {
+                            crate::i18n::tr("Mirror the component across this global axis.")
+                        } else {
+                            crate::i18n::tr("Unavailable: couldn't find the game's mirror function.")
+                        });
+                    }
+                }
+                drop(disabled);
+
                 if changed {
                     #[allow(clippy::cast_precision_loss)]
                     unsafe {
@@ -365,7 +370,7 @@ impl Tweak for TransformEditTweak {
 
     fn constant_render(&mut self, ui: &hudhook::imgui::Ui) -> anyhow::Result<()> {
         let mut update = |idx: u8, add: i32| {
-            if let Some(tr) = unsafe { TRANSFORM } {
+            if let Some(tr) = transform() {
                 #[allow(clippy::cast_precision_loss)]
                 unsafe {
                     (*tr).rotation_mat3i_cur[idx as usize] =
@@ -405,10 +410,10 @@ impl Tweak for TransformEditTweak {
         // path as the numpad editing above (which correctly handles non-orthonormal /
         // stretched matrices). Only consume it once the placement transform exists.
         if PENDING_APPLY.load(Ordering::Acquire) {
-            if let Some(tr) = unsafe { TRANSFORM } {
+            if let Some(tr) = transform() {
                 #[allow(clippy::cast_precision_loss)]
                 unsafe {
-                    let m = PENDING_MATRIX;
+                    let m = *PENDING_MATRIX.lock().unwrap_or_else(PoisonError::into_inner);
                     (*tr).rotation_mat3i_cur = m;
                     (*tr).rotation_mat3i_prev = m;
                     self.check_orthonormal(&m);
@@ -426,7 +431,7 @@ impl Tweak for TransformEditTweak {
             }
         }
 
-        if let Some(tr) = unsafe { TRANSFORM } {
+        if let Some(tr) = transform() {
             unsafe {
                 self.check_orthonormal(&(*tr).rotation_mat3i_cur);
             }
@@ -435,7 +440,7 @@ impl Tweak for TransformEditTweak {
         if FORCE_UPDATE_NEXT_TICK.load(Ordering::Acquire) {
             FORCE_UPDATE_NEXT_TICK.store(false, Ordering::Release);
 
-            if let Some(tr) = unsafe { TRANSFORM } {
+            if let Some(tr) = transform() {
                 #[allow(clippy::cast_precision_loss)]
                 unsafe {
                     (*tr).rotation_mat3i_prev = (*tr).rotation_mat3i_cur;
@@ -449,14 +454,86 @@ impl Tweak for TransformEditTweak {
         if DISABLE_NEXT_TICK.load(Ordering::Acquire) {
             DISABLE_NEXT_TICK.store(false, Ordering::Release);
             self.reset_transform();
-            unsafe {
-                TRANSFORM = None;
-            }
+            TRANSFORM.store(std::ptr::null_mut(), Ordering::Release);
         }
 
         SHIFT_HELD.store(ui.is_key_down(Key::LeftShift), Ordering::Release);
 
         Ok(())
+    }
+}
+
+/// Mirrors the placement along world axis `axis` (the matrix's column `axis`), returning the new
+/// matrix for the caller to write. See [`super::mirror_fix::world_flip`] for how.
+///
+/// # Safety
+/// `editor` must be a live editor, and this must run on the game's thread.
+unsafe fn flip_world_axis(editor: usize, matrix: &[i32; 9], axis: usize) -> Option<[i32; 9]> {
+    let set_mirror = SET_PLACEMENT_MIRROR_FN.try_get()?;
+    if axis > 2 || !ok(editor) {
+        return None;
+    }
+    let def: usize = rd(editor + editor::off::ED_PLACE_DEF);
+    if !ok(def) {
+        return None;
+    }
+    let (bit, flipped) = super::mirror_fix::world_flip(matrix, axis);
+
+    // what the mirror key does (FUN_1407f50ef..): swap the definition variant, then the group
+    let variant = vehicle::mirror_variant(def, rd::<u8>(def + vehicle::off::DEF_MIRROR) ^ bit)?;
+    wr(editor + editor::off::ED_PLACE_DEF, variant);
+    let group = editor + editor::off::ED_PLACE_GROUP;
+    set_mirror(group, rd::<u8>(group + editor::off::GROUP_MIRROR) ^ bit);
+    Some(flipped)
+}
+
+/// What the game's mirror key does: mirror the placement along its own local axis `axis`, before
+/// the transform.
+///
+/// # Safety
+/// `editor` must be a live editor, and this must run on the game's thread.
+unsafe fn mirror_local_axis(editor: usize, axis: usize) {
+    let Some(set_mirror) = SET_PLACEMENT_MIRROR_FN.try_get() else { return };
+    if axis > 2 || !ok(editor) {
+        return;
+    }
+    let def: usize = rd(editor + editor::off::ED_PLACE_DEF);
+    if !ok(def) {
+        return;
+    }
+    let bit = 1u8 << axis;
+    let Some(variant) = vehicle::mirror_variant(def, rd::<u8>(def + vehicle::off::DEF_MIRROR) ^ bit) else { return };
+    wr(editor + editor::off::ED_PLACE_DEF, variant);
+    let group = editor + editor::off::ED_PLACE_GROUP;
+    set_mirror(group, rd::<u8>(group + editor::off::GROUP_MIRROR) ^ bit);
+}
+
+/// Called from the patched mirror key handlers (see `mirror_key_injection`) in place of the
+/// game's mirror, with the editor and the key's axis (0 = X, 1 = Y, 2 = Z) as arguments.
+///
+/// With Shift held (the game only compares the key, so Shift+key still lands here), does the
+/// world-axis flip, as long as Placement Transform Editing is on (it's what makes the resulting
+/// matrices work). Otherwise the game's own mirror.
+extern "system" fn hook_mirror_key(editor: usize, axis: u32) {
+    let axis = axis as usize;
+    // updated every frame in constant_render, like for the Shift+Ctrl+Click eyedrop
+    let shift = SHIFT_HELD.load(Ordering::Acquire);
+    // SAFETY: the game calls this from its key handler with its live editor.
+    unsafe {
+        if shift && PLACEMENT_EDITING_ENABLED.load(Ordering::Acquire) && ok(editor) {
+            #[allow(clippy::ptr_as_ptr)]
+            let tr = (editor + editor::off::ED_PLACE_TRANSFORM) as *mut Transform;
+            if let Some(m) = flip_world_axis(editor, &(*tr).rotation_mat3i_cur, axis) {
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    (*tr).rotation_mat3i_cur = m;
+                    (*tr).rotation_mat3i_prev = m;
+                    (*tr).rotation_mat3f_cur = m.map(|i| i as _);
+                }
+                return;
+            }
+        }
+        mirror_local_axis(editor, axis);
     }
 }
 
@@ -487,63 +564,54 @@ fn is_orthonormal(matrix: &[i32; 9]) -> bool {
     is_normalized && is_orthogonal && is_det_positive
 }
 
-#[no_mangle]
-extern "stdcall" fn safety_check() {
-    unsafe {
-        // safety check that increments are at least 1
-        // EDX is overwritten immediately after so safe to use for work
-        asm!(
-            // original
-            "ADD        EAX,R14D",
-            "MOV        ECX,dword ptr [RBP + 0x18]",
-            "IMUL       ECX,R9D",
-            "ADD        EAX,ECX",
-            "CDQ",
-            "XOR        EAX,EDX",
-            "SUB        EAX,EDX",
-            // if eax == 0 { eax = 1; }
-            "TEST       EAX,EAX",
-            "MOV        EDX,1",
-            "CMOVZ      EAX,EDX",
-            // save RAX
-            "PUSH       RAX",
-            // if [RSP + 0x78] == 0 { [RSP + 0x78] = 1 }
-            "MOV        EAX,[RSP + 0x8 + 0x8 + 0x78]",
-            "TEST       EAX,EAX",
-            "MOV        EDX,1",
-            "CMOVZ      EAX,EDX",
-            "MOV        [RSP + 0x8 + 0x8 + 0x78],EAX",
-            // if [RBP + -0x68] == 0 { [RBP + -0x68] = 1 }
-            "MOV        EAX,[RBP + -0x68]",
-            "TEST       EAX,EAX",
-            "MOV        EDX,1",
-            "CMOVZ      EAX,EDX",
-            "MOV        [RBP + -0x68],EAX",
-            // restore RAX
-            "POP        RAX",
-            options(nostack),
-        );
-    }
+/// Called from the patched increment calculation (see `safety_check_inject`): redoes the
+/// instructions the patch replaced, then makes sure the three increments are at least 1.
+///
+/// Not a normal function: it works on the caller's registers and stack frame, so it's naked
+/// (no prologue; the offsets below assume only our return address was pushed).
+/// Clobbers ECX and EDX like the code it replaces; EDX is overwritten right after.
+#[unsafe(naked)]
+extern "system" fn safety_check() {
+    naked_asm!(
+        // original
+        "ADD        EAX,R14D",
+        "MOV        ECX,dword ptr [RBP + 0x18]",
+        "IMUL       ECX,R9D",
+        "ADD        EAX,ECX",
+        "CDQ",
+        "XOR        EAX,EDX",
+        "SUB        EAX,EDX",
+        // if eax == 0 { eax = 1; }
+        "TEST       EAX,EAX",
+        "MOV        EDX,1",
+        "CMOVZ      EAX,EDX",
+        // save RAX
+        "PUSH       RAX",
+        // if [RSP + 0x78] == 0 { [RSP + 0x78] = 1 }  (+8 return address, +8 saved RAX)
+        "MOV        EAX,[RSP + 0x8 + 0x8 + 0x78]",
+        "TEST       EAX,EAX",
+        "MOV        EDX,1",
+        "CMOVZ      EAX,EDX",
+        "MOV        [RSP + 0x8 + 0x8 + 0x78],EAX",
+        // if [RBP + -0x68] == 0 { [RBP + -0x68] = 1 }
+        "MOV        EAX,[RBP + -0x68]",
+        "TEST       EAX,EAX",
+        "MOV        EDX,1",
+        "CMOVZ      EAX,EDX",
+        "MOV        [RBP + -0x68],EAX",
+        // restore RAX
+        "POP        RAX",
+        "RET",
+    );
 }
 
-#[no_mangle]
-extern "stdcall" fn hook_ctrl_click() {
+/// Called from the patched Ctrl+Click eyedrop (see `hook_ctrl_click_injection`), which leaves
+/// the clicked component in RCX and moves the editor into RDX: the first two arguments.
+extern "system" fn hook_ctrl_click(component: *mut ComponentBase, editor: *mut GameStateEditor) {
     unsafe {
-        let editor: *mut GameStateEditor;
-        let component: *mut ComponentBase;
-        // The injection leaves the component in RCX and moves the editor into RDX.
-        asm!(
-            "",
-            out("rcx") component,
-            out("rdx") editor,
-            options(nostack),
-        );
-
         #[allow(clippy::ptr_as_ptr)]
         let component_type = (*component).flip_type as *mut *mut ();
-        let set_placing_component: SetPlacingComponentFn =
-            SET_PLACING_COMPONENT_FN.unwrap_unchecked();
-        set_placing_component(editor, *component_type);
+        SET_PLACING_COMPONENT_FN.get()(editor, *component_type);
 
         // If shift is held, queue the eyedropped block's transform matrix. It gets
         // applied to the placement in constant_render via the exact same path as
@@ -551,7 +619,7 @@ extern "stdcall" fn hook_ctrl_click() {
         // stretched matrices correctly), instead of poking the transform here where
         // the game's update_quaternion would orthonormalise it back to a unit block.
         if SHIFT_HELD.load(Ordering::Acquire) {
-            PENDING_MATRIX = (*component).matrix;
+            *PENDING_MATRIX.lock().unwrap_or_else(PoisonError::into_inner) = (*component).matrix;
             PENDING_APPLY.store(true, Ordering::Release);
 
             // Mirror/flip isn't in the matrix - it's encoded as which "flip_type"

@@ -1,1 +1,4 @@
 /target
+# internal tweaks for debugging
+/private/
+/debug
