@@ -2,7 +2,9 @@ name: Autobuild
 
 on:
   push:
-    branches: [ "xenograft" ]
+    branches: [ "main" ]
+    # a tag like v0.4.0 also makes the build a draft GitHub release "v0.4.0"
+    tags: [ "v*" ]
 
   workflow_dispatch:
 
@@ -10,22 +12,102 @@ jobs:
   build:
     runs-on: windows-latest
 
+    permissions:
+      contents: read
+      # both needed to sign and store the build provenance attestation
+      id-token: write
+      attestations: write
+
+    outputs:
+      version: ${{ steps.collect.outputs.version }}
+
     steps:
       - uses: actions/checkout@v4
       - uses: benjlevesque/short-sha@v3.0
         id: short-sha
 
+      # A release tag must name the version in Cargo.toml (without its +build part), so a
+      # v0.4.0 release can only be made from a 0.4.0 source tree.
+      - name: Check the tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".Substring(1)
+          $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $line) { throw "no version in Cargo.toml" }
+          $package = $line.Matches[0].Groups[1].Value.Split('+')[0]
+          if ($tag -ne $package) { throw "tag v$tag doesn't match the package version $package" }
+
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/xenograft' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       
       - name: Build
         run: cargo build --release --verbose
 
+      # The DLL is shipped as swqols-<version>.dll: the injector loads the newest one it finds
+      # next to it. The version is the one the build wrote to version.txt.
+      - name: Collect versioned files
+        id: collect
+        shell: pwsh
+        run: |
+          $release = "target/x86_64-pc-windows-msvc/release"
+          $version = (Get-Content "$release/version.txt" -Raw).Trim()
+          if (-not $version) { throw "version.txt is empty" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "$release/swqols.dll" "dist/swqols-$version.dll"
+          Copy-Item "$release/swqols-inject.exe" "dist/swqols-inject.exe"
+          Copy-Item "$release/version.txt" "dist/version.txt"
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/swqols-*.dll
+            dist/swqols-inject.exe
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: "swQolSuite-XG-${{ steps.short-sha.outputs.sha }}"
-          path: |
-            target/x86_64-pc-windows-msvc/release/swqols-inject.exe
-            target/x86_64-pc-windows-msvc/release/swqols.dll
+          name: "swQolSuite-${{ steps.collect.outputs.version }}"
+          path: dist/
+          if-no-files-found: error
+
+  # Makes the build above a draft GitHub release when the push was a version tag. The draft is
+  # only visible to maintainers until it is published from the Releases page (or with
+  # `gh release edit <tag> --draft=false`).
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: "swQolSuite-${{ needs.build.outputs.version }}"
+          path: dist
+
+      - name: Zip
+        run: cd dist && zip -r "../swQolSuite-${GITHUB_REF_NAME#v}.zip" .
+
+      - name: Attest the zip
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: swQolSuite-*.zip
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" swQolSuite-*.zip
+          --repo "$GITHUB_REPOSITORY"
+          --title "$GITHUB_REF_NAME"
+          --verify-tag
+          --generate-notes
+          --draft

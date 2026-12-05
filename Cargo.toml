@@ -1,7 +1,7 @@
 [package]
 name = "swqols"
-version = "0.2.3-XG.2"
-repository = "https://github.com/HvTcCore/swQolSuite"
+version = "0.4.0+XG-JEB"
+repository = "https://github.com/CircuitButKerbin/sw-qol-suite"
 authors = ["PieKing1215", "HvTcCore"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -38,4 +38,13 @@ winapi = { version = "0.3", features = [
     "tlhelp32",
     "sysinfoapi",
     "minwindef",
+    "libloaderapi",
+    "commdlg",
+    "shellapi",
+    "winuser",
+    "stringapiset",
+    "winnls",
+    "winbase",
+    "winerror",
 ] }
+png = "0.17"

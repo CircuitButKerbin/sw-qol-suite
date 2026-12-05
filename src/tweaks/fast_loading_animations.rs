@@ -1,7 +1,6 @@
-use std::arch::asm;
+use std::arch::naked_asm;
 
-use anyhow::Context;
-use memory_rs::generate_aob_pattern;
+use crate::internals::aob;
 
 use super::{Defaults, InjectAt, Tweak, TweakConfig};
 
@@ -28,27 +27,20 @@ impl Tweak for FastLoadingAnimationsTweak {
         // ... // some junk because I need more space to inject
         // menu_state.fade_cur++;
         // ```
-        #[rustfmt::skip]
-        let memory_pattern = generate_aob_pattern![
-            0x49, 0x8B, 0xD7,                        // MOV    RDX,R15 (unimportant) on 1.13.1+
-            0xff, 0x90, 0xf0, 0x00, 0x00, 0x00,      // CALL   qword ptr [RAX + 0xf0] (unimportant)
-            0x41, 0xff, 0x85, 0xF0, 0xdc, 0x0b, 0x00 // INC    dword ptr [R13 + 0xbdcf0] on 1.15.19
-        ];
 
         let menu_fade_injection = builder
             .injection(
-                &memory_pattern,
+                &aob::MENU_FADE_STEP,
                 {
                     // CALL custom_fade
                     let mut inject = vec![0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08];
-                    inject.extend_from_slice(&(custom_fade as usize).to_le_bytes());
+                    inject.extend_from_slice(&(custom_fade as *const () as usize).to_le_bytes());
                     // pad with NOP
-                    inject.resize(memory_pattern.size, 0x90);
+                    inject.resize(aob::MENU_FADE_STEP.size(), 0x90);
                     inject
                 },
                 InjectAt::Start,
-            )
-            .context("Error finding menu fade addr")?;
+            )?;
 
         builder
             .toggle("Fast Main Menu Fade", FAST_MENU_FADE_DEFAULTS)
@@ -62,15 +54,11 @@ impl Tweak for FastLoadingAnimationsTweak {
         #[rustfmt::skip]
         let skip_load_finish_injection = builder.injection(
             // `&& (visual_progress == 1.0)`
-            generate_aob_pattern![
-                0x0f, 0x2e, 0xc6, // UCOMISS    XMM0,XMM6
-                0x7a, 0x41,       // JP         +41
-                0x75, 0x3f        // JNZ        +3f
-            ],
+            &aob::LOADING_FINISH_CHECK,
             // NOP the JNZ
             vec![0x90, 0x90],
             InjectAt::End,
-        ).context("Error finding skip load finish addr")?;
+        )?;
 
         builder
             .toggle("Skip Loading Finish Animation", SKIP_LOAD_FINISH_DEFAULTS)
@@ -83,14 +71,21 @@ impl Tweak for FastLoadingAnimationsTweak {
     }
 }
 
-#[no_mangle]
-extern "stdcall" fn custom_fade() {
-    unsafe {
-        asm!(
-            "mov rdx,r15",                      // original code
-            "call [rax + 0xf0]",                // original code
-            "add dword ptr [r13 + 0xbdcf0],15", // inc by 15 instead of 1 - on 1.15.19
-            options(nostack),
-        );
-    }
+/// Called from the patched menu fade step (see `menu_fade_injection`): redoes the two
+/// instructions the patch replaced, then advances the fade by 15 instead of 1.
+///
+/// Naked, because it works on the caller's registers (RAX, R13, R15) and has to make a call of
+/// its own: on entry the stack is off by our return address, so it reserves the callee's
+/// 32 byte shadow space plus 8 bytes to realign it. Without that, the callee's shadow space
+/// would be our return address and the game's frame.
+#[unsafe(naked)]
+extern "system" fn custom_fade() {
+    naked_asm!(
+        "sub rsp, 0x28",
+        "mov rdx, r15",                      // original code
+        "call [rax + 0xf0]",                 // original code
+        "add dword ptr [r13 + 0xbdcf0], 15", // inc by 15 instead of 1 - on 1.15.19
+        "add rsp, 0x28",
+        "ret",
+    );
 }

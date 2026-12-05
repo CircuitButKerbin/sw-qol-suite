@@ -2,9 +2,17 @@
 #![allow(clippy::missing_errors_doc)]
 #![allow(clippy::unreadable_literal)]
 
+pub mod clipboard;
+pub mod fonts;
+pub mod i18n;
+pub mod internals;
+pub mod mem;
+pub mod overlay;
+#[cfg(swqols_private)]
+#[path = "../private/mod.rs"]
+mod private;
 #[allow(clippy::module_name_repetitions)]
 pub mod tweaks;
-pub mod types;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -13,30 +21,58 @@ use figment::Figment;
 use hooks::opengl3::ImguiOpenGl3Hooks;
 use hudhook::imgui::TreeNodeFlags;
 use hudhook::tracing::{error, trace};
-use hudhook::{eject, hooks, imgui, windows, Hudhook, ImguiRenderLoop, MessageFilter};
+use hudhook::{eject, hooks, imgui, windows, Hudhook, ImguiRenderLoop, MessageFilter, RenderContext};
+use i18n::{mark, tr, tr1};
 use imgui::{Condition, Io, Key, StyleColor, StyleVar, Ui};
 use itertools::Itertools;
 use memory_rs::internal::memory_region::MemoryRegion;
 use memory_rs::internal::process_info::ProcessInfo;
+use tweaks::component_properties::ComponentPropertiesTweak;
 use tweaks::dev_mode::DevModeTweak;
+use tweaks::editor_overlay::EditorOverlayTweak;
 use tweaks::editor_camera_speed::EditorCameraSpeedTweak;
+use tweaks::editor_paint::EditorPaintTweak;
+use tweaks::paint_copy::PaintCopyTweak;
 use tweaks::editor_placement::EditorPlacementTweak;
 use tweaks::editor_show_hidden::ShowHiddenComponents;
 use tweaks::fast_loading_animations::FastLoadingAnimationsTweak;
 use tweaks::fullscreen::FullscreenTweak;
 use tweaks::map_lag::MapLagTweak;
 use tweaks::microcontroller_size::MicrocontrollerSizeTweak;
-use tweaks::multithreaded_loading::MultithreadedLoadingTweak;
-use tweaks::property_editor::PropertyEditorTweak;
+use tweaks::mirror_fix::MirrorFixTweak;
+use tweaks::optimizations::{
+    EditorOptimizations, ExperimentalLoadingOptimizations, GeneralOptimizations, LoadingOptimizations,
+};
+use tweaks::profiler::ProfilerTweak;
+use tweaks::vehicle_file::VehicleFileTweak;
 use tweaks::transform_edit::TransformEditTweak;
-use tweaks::{Tweak, TweakConfig, TweakWrapper};
-use windows::Win32::Foundation::HINSTANCE;
+use tweaks::{separator_text, text_link, EditSection, EditorTool, Tweak, TweakConfig, TweakWrapper};
+
+/// Category whose tweaks go in the "Edit Tweaks" tab instead of General.
+const EDITOR_CATEGORY: &str = "Editor";
+
+/// Whether the profiler (Developer category) is part of this build. It is a tool for working
+/// on the suite, not for players, so it comes with the private tweaks: on in builds that have
+/// `private/` (see `build.rs`), off in public and CI builds.
+const PROFILER: bool = cfg!(swqols_private);
+use windows::Win32::Foundation::{BOOL, HINSTANCE, TRUE};
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
 #[allow(clippy::missing_safety_doc)]
 #[allow(non_snake_case)]
+/// DLL entry point. Spawns the init thread on attach.
+///
+/// Must return `TRUE`: for `DLL_PROCESS_ATTACH` the loader treats a zero return as failure and
+/// unloads the DLL straight away. It used to return `()`, which left whatever was in `eax`
+/// as the result, so sometimes the DLL was unloaded right after `DllMain` and the init thread
+/// spawned below then started in unmapped memory (crash at `swqols.dll+0x13c220`, thread stack
+/// just `RtlUserThreadStart`/`BaseThreadInitThunk`; debug/crash-report-1).
 #[no_mangle]
-pub unsafe extern "stdcall" fn DllMain(hmodule: HINSTANCE, reason: u32, _: *mut std::ffi::c_void) {
+pub unsafe extern "system" fn DllMain(
+    hmodule: HINSTANCE,
+    reason: u32,
+    _: *mut std::ffi::c_void,
+) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         trace!("DllMain()");
         std::thread::spawn(move || {
@@ -63,27 +99,104 @@ pub unsafe extern "stdcall" fn DllMain(hmodule: HINSTANCE, reason: u32, _: *mut 
             }
         });
     }
+    TRUE
+}
+
+// Pins which DLL `WaitOnAddress`, `WakeByAddressAll` and `WakeByAddressSingle` (used by std's
+// locks) are imported from. Nothing is declared here: the block only puts the Windows SDK's
+// `synchronization.lib` on the link line, ahead of every dependency's libraries.
+//
+// std and `windows-targets` import those functions from `api-ms-win-core-synch-l1-2-0.dll`,
+// as `synchronization.lib` does. But `memory-rs` depends on `windows-sys` 0.35, whose bundled
+// import library says they live in `vertdll.dll` (the copies meant for VBS enclaves), and the
+// linker takes the first definition it's given. Which library that is depends on the order
+// rustc lists the dependencies in, which has changed with an unrelated edit (adding a module).
+// `vertdll.dll` exists on Windows but not under Wine/Proton, where the DLL then fails to
+// load: injecting does nothing at all, with no error anywhere.
+#[link(name = "synchronization")]
+extern "system" {}
+
+/// User preferences that aren't tweaks themselves: how swQolSuite (or a tweak's UI) behaves.
+/// Saved under `[preferences]` in the config.
+#[derive(Clone, Copy)]
+struct Preferences {
+    /// Also show the placement transform at the bottom of the General and Edit Tweaks tabs,
+    /// like the old swQol did.
+    placement_transform_in_tabs: bool,
+    /// Load the game's Chinese/Japanese/Korean font as well (see `fonts.rs`).
+    cjk_font: bool,
+}
+
+impl Preferences {
+    const CONFIG_ID: &'static str = "preferences";
+
+    const DEFAULT: Self = Self { placement_transform_in_tabs: false, cjk_font: false };
+
+    fn load(&mut self, table: &toml::value::Table) {
+        if let Some(v) = table.get("placement_transform_in_tabs").and_then(toml::Value::as_bool) {
+            self.placement_transform_in_tabs = v;
+        }
+        if let Some(v) = table.get("cjk_font").and_then(toml::Value::as_bool) {
+            self.cjk_font = v;
+        }
+    }
+
+    fn save(self) -> toml::value::Table {
+        let mut table = toml::value::Table::new();
+        table.insert("placement_transform_in_tabs".to_owned(), toml::Value::Boolean(self.placement_transform_in_tabs));
+        table.insert("cjk_font".to_owned(), toml::Value::Boolean(self.cjk_font));
+        table
+    }
+
+    fn render(&mut self, ui: &Ui) {
+        ui.checkbox(tr("Placement Transform Below Tweaks"), &mut self.placement_transform_in_tabs);
+        if ui.is_item_hovered() {
+            ui.tooltip_text(tr(
+                "Also show the placement transform at the bottom of the General and\n\
+                 Edit Tweaks tabs.",
+            ));
+        }
+
+        ui.checkbox(tr("Load Chinese/Japanese/Korean Font"), &mut self.cjk_font);
+
+        ui.separator();
+        if ui.button(tr("Reset Preferences")) {
+            *self = Self::DEFAULT;
+        }
+        ui.same_line();
+        ui.text_disabled(tr("Saved with Save Config."));
+    }
 }
 
 struct MainHud {
     version_string: String,
     simple_version_string: String,
     show: bool,
+    show_credits: bool,
+    show_preferences: bool,
+    preferences: Preferences,
+    /// Code of the UI language (`swqol/lang-<code>.csv`); empty for English. Saved with the
+    /// preferences.
+    language: String,
+    /// The language files found when the language list was last opened.
+    languages: Vec<i18n::Language>,
     tweaks: Vec<(TweakWrapper, &'static str)>,
     errors: HashMap<String, Vec<anyhow::Error>>,
 }
 
 impl MainHud {
     fn new() -> Self {
-        let simple_version_string = format!(
-            "{}{}",
-            env!("CARGO_PKG_VERSION"),
-            option_env!("SHA").map_or_else(String::new, |sha| format!(" ({sha})"))
-        );
+        // e.g. "0.4.0+XG-JEB.git.d650ffa.06e23bcf"; see build.rs
+        let version_string = env!("SWQOLS_VERSION").to_owned();
         let mut this = Self {
-            version_string: format!("swQolSuite v{simple_version_string}"),
-            simple_version_string,
+            version_string,
+            simple_version_string: env!("CARGO_PKG_VERSION").to_owned(),
             show: true,
+            show_credits: false,
+            show_preferences: false,
+            preferences: Preferences::DEFAULT,
+            language: String::new(),
+            languages: vec![],
             tweaks: vec![],
             errors: HashMap::new(),
         };
@@ -93,14 +206,27 @@ impl MainHud {
                 this.add_tweak::<EditorCameraSpeedTweak>(&process.region);
                 this.add_tweak::<EditorPlacementTweak>(&process.region);
                 this.add_tweak::<MicrocontrollerSizeTweak>(&process.region);
-                this.add_tweak::<PropertyEditorTweak>(&process.region);
                 this.add_tweak::<ShowHiddenComponents>(&process.region);
+                this.add_tweak::<GeneralOptimizations>(&process.region);
+                this.add_tweak::<EditorOptimizations>(&process.region);
+                this.add_tweak::<LoadingOptimizations>(&process.region);
+                this.add_tweak::<ExperimentalLoadingOptimizations>(&process.region);
                 this.add_tweak::<MapLagTweak>(&process.region);
                 this.add_tweak::<FastLoadingAnimationsTweak>(&process.region);
-                this.add_tweak::<MultithreadedLoadingTweak>(&process.region);
                 this.add_tweak::<FullscreenTweak>(&process.region);
                 this.add_tweak::<DevModeTweak>(&process.region);
+                if PROFILER {
+                    this.add_tweak::<ProfilerTweak>(&process.region);
+                }
                 this.add_tweak::<TransformEditTweak>(&process.region);
+                this.add_tweak::<MirrorFixTweak>(&process.region);
+                this.add_tweak::<EditorOverlayTweak>(&process.region);
+                this.add_tweak::<ComponentPropertiesTweak>(&process.region);
+                this.add_tweak::<EditorPaintTweak>(&process.region);
+                this.add_tweak::<PaintCopyTweak>(&process.region);
+                this.add_tweak::<VehicleFileTweak>(&process.region);
+                #[cfg(swqols_private)]
+                private::register(&mut this, &process.region);
             },
             Err(err) => this.errors.entry("Process".to_owned()).or_default().push(err),
         }
@@ -108,6 +234,11 @@ impl MainHud {
         if let Err(e) = this.load_config() {
             this.errors.entry("Config".to_owned()).or_default().push(e);
         }
+
+        if let Err(e) = i18n::write_template() {
+            this.errors.entry("Language".to_owned()).or_default().push(e);
+        }
+        this.languages = i18n::available();
 
         this
     }
@@ -124,6 +255,14 @@ impl MainHud {
 
     fn load_config(&mut self) -> anyhow::Result<()> {
         let figment = Figment::new().merge(Toml::file("swQolSuite.toml"));
+
+        if let Ok(value) = figment.find_value(Preferences::CONFIG_ID) {
+            let table: toml::value::Table = value.deserialize()?;
+            self.preferences.load(&table);
+            if let Some(code) = table.get("language").and_then(toml::Value::as_str) {
+                self.set_language(code);
+            }
+        }
 
         for (tw, id) in &mut self.tweaks {
             let config = figment.find_value(id).ok();
@@ -148,6 +287,10 @@ impl MainHud {
             .collect(),
         );
 
+        let mut preferences = self.preferences.save();
+        preferences.insert("language".to_owned(), toml::Value::String(self.language.clone()));
+        map.insert(Preferences::CONFIG_ID, preferences);
+
         for (tw, id) in &mut self.tweaks {
             let saved = tw.save_config()?;
             if !saved.is_empty() {
@@ -159,6 +302,169 @@ impl MainHud {
         std::fs::write("swQolSuite.toml", &toml_string)?;
 
         Ok(())
+    }
+
+    /// Switches the UI language (empty = English). If its file can't be loaded the language
+    /// stays as it was and the error is shown.
+    fn set_language(&mut self, code: &str) {
+        match i18n::set_language(code) {
+            Ok(()) => code.clone_into(&mut self.language),
+            Err(e) => {
+                self.errors.entry("Language".to_owned()).or_default().push(e);
+                self.show = true;
+            },
+        }
+    }
+
+    /// The language list beside the Eject button.
+    fn render_language_select(&mut self, ui: &Ui) {
+        const ENGLISH: &str = "English";
+        let current = self.languages.iter().find(|l| l.code == self.language).map_or_else(
+            || if self.language.is_empty() { ENGLISH.to_owned() } else { self.language.clone() },
+            i18n::Language::label,
+        );
+        ui.set_next_item_width(140.0);
+        let mut picked = None;
+        if let Some(_combo) = ui.begin_combo("##swqols_language", &current) {
+            // look again each time the list is opened, so new files show up without re-injecting
+            if ui.is_window_appearing() {
+                self.languages = i18n::available();
+            }
+            if ui.selectable_config(ENGLISH).selected(self.language.is_empty()).build() {
+                picked = Some(String::new());
+            }
+            for language in &self.languages {
+                // picking the current one again re-reads its file, for whoever is writing it
+                if ui.selectable_config(language.label()).selected(language.code == self.language).build() {
+                    picked = Some(language.code.clone());
+                }
+            }
+        }
+        if ui.is_item_hovered() {
+            ui.tooltip_text(tr1(
+                "Language of the interface. Use lang-<code>.csv files in /{}/ within game's directory.",
+                i18n::DIR,
+            ));
+        }
+        if let Some(code) = picked {
+            self.set_language(&code);
+        }
+    }
+
+    fn report(&mut self, title: &str, result: anyhow::Result<()>) {
+        if let Err(e) = result {
+            self.errors.entry(title.to_owned()).or_default().push(e);
+            self.show = true;
+        }
+    }
+
+    /// Settings and custom UI of the given tweaks, in order.
+    fn render_tweaks(&mut self, ui: &Ui, indices: &[usize]) {
+        for &i in indices {
+            let result = self.tweaks[i].0.render(ui);
+            let title = self.tweaks[i].0.title().to_owned();
+            self.report(&title, result);
+        }
+    }
+
+    /// Every tweak's part of one Editor Tools section.
+    fn render_tool(&mut self, ui: &Ui, tool: EditorTool) {
+        for i in 0..self.tweaks.len() {
+            let result = self.tweaks[i].0.render_tool(ui, tool);
+            let title = self.tweaks[i].0.title().to_owned();
+            self.report(&title, result);
+        }
+    }
+
+    /// General tab: uncategorised tweaks first, then a collapsing header per category
+    /// (except the editor's, which has its own tab).
+    fn render_general(&mut self, ui: &Ui) {
+        let categories = (0..self.tweaks.len())
+            .map(|i| (self.tweaks[i].0.category().clone(), i))
+            .filter(|(c, _)| c.as_deref() != Some(EDITOR_CATEGORY))
+            .into_group_map();
+
+        for (category, indices) in categories.into_iter().sorted_by(|a, b| {
+            if a.0.is_none() || b.0.is_none() {
+                b.0.cmp(&a.0)
+            } else {
+                a.0.cmp(&b.0)
+            }
+        }) {
+            if let Some(category) = &category {
+                if ui.collapsing_header(format!("{}###{category}", tr(category)), TreeNodeFlags::empty()) {
+                    ui.indent_by(8.0);
+                    self.render_tweaks(ui, &indices);
+                    ui.unindent_by(8.0);
+                }
+            } else {
+                self.render_tweaks(ui, &indices);
+            }
+        }
+    }
+
+    /// Edit Tweaks tab: the editor tweaks' settings under a heading per [`EditSection`], like the
+    /// Editor Tools tab, then any without a section under "Other".
+    fn render_edit_tweaks(&mut self, ui: &Ui) {
+        let editor: Vec<usize> = (0..self.tweaks.len())
+            .filter(|&i| self.tweaks[i].0.category().as_deref() == Some(EDITOR_CATEGORY))
+            .collect();
+        let sections = EditSection::ALL.into_iter().map(Some).chain([None]);
+        for section in sections {
+            let members: Vec<usize> = editor.iter().copied().filter(|&i| self.tweaks[i].0.has_section(section)).collect();
+            if members.is_empty() {
+                continue;
+            }
+            let label = section.map_or(tr("Other"), |s| tr(s.label()));
+            separator_text(ui, label);
+            ui.indent_by(8.0);
+            for i in members {
+                let result = self.tweaks[i].0.render_section(ui, section);
+                let title = self.tweaks[i].0.title().to_owned();
+                self.report(&title, result);
+            }
+            ui.unindent_by(8.0);
+        }
+    }
+
+    /// The placement transform at the bottom of a tweak tab, if the preference is on.
+    fn render_tab_placement_transform(&mut self, ui: &Ui) {
+        if self.preferences.placement_transform_in_tabs {
+            ui.separator();
+            self.render_tool(ui, EditorTool::PlacementTransform);
+        }
+    }
+
+    fn render_editor_tools(&mut self, ui: &Ui) {
+        self.render_tool(ui, EditorTool::PlacementTransform);
+
+        separator_text(ui, tr("Vehicle"));
+        ui.indent_by(8.0);
+        self.render_tool(ui, EditorTool::VehicleFile);
+        ui.unindent_by(8.0);
+
+        ui.separator();
+        if let Some(_node) = ui.tree_node(tr("Camera Speed")) {
+            self.render_tool(ui, EditorTool::CameraSpeed);
+        }
+
+        separator_text(ui, tr("Overlays"));
+        ui.indent_by(8.0);
+        self.render_tool(ui, EditorTool::Overlays);
+        if let Some(_node) = ui.tree_node(format!("{}##overlay_settings", tr("Settings"))) {
+            self.render_tool(ui, EditorTool::OverlaySettings);
+        }
+        ui.unindent_by(8.0);
+
+        separator_text(ui, tr("Paint Color"));
+        ui.indent_by(8.0);
+        self.render_tool(ui, EditorTool::PaintColor);
+        ui.unindent_by(8.0);
+
+        separator_text(ui, tr("Sign Paint"));
+        ui.indent_by(8.0);
+        self.render_tool(ui, EditorTool::PaintCopy);
+        ui.unindent_by(8.0);
     }
 
     fn uninit(&mut self) {
@@ -174,12 +480,112 @@ impl MainHud {
         }
 
         if ok {
-            eject();
+            eject_safely();
         }
     }
 }
 
+/// `hudhook::eject()` unhooks and frees the DLL immediately on another thread. When called
+/// from the Eject button, the main thread is still inside our `wglSwapBuffers` hook (we're
+/// running in it, and the real `SwapBuffers` it calls returns into it), as well as possibly
+/// inside tweak detours that were just disabled (e.g. a per-frame hook can wrap the
+/// whole game frame). Freeing the DLL then makes it return into unmapped memory and crash.
+///
+/// So: disable every `MinHook` hook first so nothing new enters the DLL, give in-flight calls
+/// time to return, and only then let hudhook tear down and free the DLL.
+fn eject_safely() {
+    // MH_ALL_HOOKS. Disabling an already disabled hook is fine, so hudhook's own unapply later
+    // is still OK.
+    let status = unsafe { hudhook::mh::MH_DisableHook(std::ptr::null_mut()) };
+    if status != hudhook::mh::MH_STATUS::MH_OK {
+        error!("MH_DisableHook(all): {status:?}");
+    }
+    std::thread::spawn(|| {
+        // A frame takes well under this; it also covers a hitch while the game is busy.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        eject();
+    });
+}
+
+/// Someone or something to thank: (name, web page if there is one, what for).
+type Credit = (&'static str, Option<&'static str>, &'static str);
+
+const CREDITS_PEOPLE: &[Credit] = &[
+    ("PieKing1215", Some("https://github.com/PieKing1215/swQolSuite"), mark("original swQolSuite author")),
+    ("HvTcCore", Some("https://github.com/HvTcCore/swQolSuite"), mark("maintainer of the Xenograft branch")),
+    (
+        "MaxPain09",
+        Some("https://github.com/MaxPain09/Stormworks-Realtime-Illegal-Property-Editor"),
+        mark("SWRIPE, the illegal property editor ported into Xenograft"),
+    ),
+    ("Khaumi", Some("https://github.com/CircuitButKerbin"), mark("maintainer of the Coral fork")),
+    ("David M., Soul Shard", None, mark("contributors")),
+];
+
+const CREDITS_LIBRARIES: &[Credit] = &[
+    (
+        "hudhook",
+        Some("https://github.com/veeenu/hudhook"),
+        mark("hooking the game's renderer and the Dear ImGui overlay"),
+    ),
+    ("imgui-rs / Dear ImGui", Some("https://github.com/imgui-rs/imgui-rs"), mark("the UI")),
+    ("memory-rs", None, mark("pattern scanning and code patches")),
+    ("retour", Some("https://github.com/Hpmason/retour-rs"), mark("function detours")),
+    ("figment, toml, serde", None, mark("the config file")),
+    ("png", None, mark("reading and writing sign paint images")),
+];
+
+/// One line of the credits: the name (a link, if it has a page) and what it is thanked for.
+fn credit_line(ui: &Ui, (name, url, what): &Credit) {
+    ui.bullet();
+    ui.same_line();
+    match url {
+        Some(url) => text_link(ui, name, url),
+        None => ui.text(name),
+    }
+    ui.same_line();
+    ui.text_disabled(format!("- {}", tr(what)));
+}
+
+fn render_credits(ui: &Ui, open: &mut bool) {
+    ui.window(format!("{}###swqols_credits", tr("Credits")))
+        .opened(open)
+        .always_auto_resize(true)
+        .collapsible(false)
+        .position([450., 50.], Condition::FirstUseEver)
+        .build(|| {
+            ui.text(format!("swQolSuite v{}", env!("CARGO_PKG_VERSION")));
+            ui.text_disabled(tr("Licensed under MIT OR Apache-2.0"));
+            ui.separator();
+            ui.text(tr("People"));
+            for credit in CREDITS_PEOPLE {
+                credit_line(ui, credit);
+            }
+            ui.spacing();
+            ui.text(tr("Libraries"));
+            for credit in CREDITS_LIBRARIES {
+                credit_line(ui, credit);
+            }
+            ui.separator();
+            ui.text("Support me on Ko-fi:");
+            ui.same_line();
+            text_link(ui, "ko-fi.com/khaumi", "https://ko-fi.com/khaumi");
+            ui.spacing();
+            ui.separator();
+            ui.text("Special thanks to Zach & Jacko for helping test builds.");
+            ui.text_disabled(tr("Stormworks is developed by Geometa. swQolSuite is unofficial."));
+        });
+}
+
 impl ImguiRenderLoop for MainHud {
+    fn initialize<'a>(&'a mut self, ctx: &mut imgui::Context, _render_context: &'a mut dyn RenderContext) {
+        clipboard::install(ctx);
+        let cjk = self.preferences.cjk_font || i18n::uses_cjk(&self.language);
+        if let Err(e) = fonts::setup(ctx, cjk) {
+            self.errors.entry("Fonts".to_owned()).or_default().push(e);
+        }
+    }
+
     // fn before_render<'a>(
     //     &'a mut self,
     //     ctx: &mut Context,
@@ -249,99 +655,106 @@ impl ImguiRenderLoop for MainHud {
             .resizable(false)
             .position([50., 50.], Condition::FirstUseEver)
             .build(|| {
-                ui.text(&self.version_string);
-                ui.text("[~] Visibility");
-                if ui.button("Eject") {
+                ui.text(format!("swQolSuite v{}", self.simple_version_string));
+                if ui.is_item_hovered() {
+                    ui.tooltip_text(format!("{}\n{}", self.version_string, tr("Right-click to copy")));
+                }
+                if let Some(_popup) = ui.begin_popup_context_with_label("version_context") {
+                    if ui.menu_item(tr("Copy Full Version")) {
+                        ui.set_clipboard_text(&self.version_string);
+                    }
+                }
+                ui.text(tr("[~] Visibility"));
+                if ui.button(tr("Eject")) {
                     self.uninit();
                 }
+                ui.same_line();
+                self.render_language_select(ui);
             });
 
-        ui.window("Tweaks (Xenograft Branch)")
+        ui.window("Tweaks (Coral)")
             .no_nav()
             .always_auto_resize(true)
             .resizable(false)
             .position([250., 50.], Condition::FirstUseEver)
             .size_constraints([0.0, 0.0], [-1.0, ui.io().display_size[1] * 0.8])
             .build(|| {
-                if ui.button("Reset to Default") {
+                if ui.button(tr("Reset to Default")) {
                     for (tw, _) in &mut self.tweaks {
                         if let Err(e) = tw.reset_to_default() {
                             self.errors.entry(tw.title().to_owned()).or_default().push(e);
                             self.show = true;
                         }
                     }
-                };
+                }
                 ui.same_line();
-                if ui.button("Reset to Vanilla") {
+                if ui.button(tr("Reset to Vanilla")) {
                     for (tw, _) in &mut self.tweaks {
                         if let Err(e) = tw.reset_to_vanilla() {
                             self.errors.entry(tw.title().to_owned()).or_default().push(e);
                             self.show = true;
                         }
                     }
-                };
+                }
 
-                if ui.button("Load Config") {
+                if ui.button(tr("Load Config")) {
                     if let Err(e) = self.load_config() {
                         self.errors.entry("Config".to_owned()).or_default().push(e);
                         self.show = true;
                     }
-                };
+                }
                 ui.same_line();
                 let config_hovered = ui.is_item_hovered();
-                if ui.button("Save Config") {
+                if ui.button(tr("Save Config")) {
                     if let Err(e) = self.save_config() {
                         self.errors.entry("Config".to_owned()).or_default().push(e);
                         self.show = true;
                     }
-                };
+                }
                 if config_hovered || ui.is_item_hovered() {
-                    ui.tooltip_text("swQolSuite.toml, next to game's exe");
+                    ui.tooltip_text(tr("swQolSuite.toml, next to game's exe"));
+                }
+                ui.same_line();
+                if ui.button(tr("Credits")) {
+                    self.show_credits = !self.show_credits;
                 }
 
                 ui.separator();
 
-                let categories = self
-                    .tweaks
-                    .iter_mut()
-                    .enumerate()
-                    .map(|(i, (tw, _))| (tw.category().clone(), i))
-                    .into_group_map();
-
-                for (category, mut tweak_indices) in categories.into_iter().sorted_by(|a, b| {
-                    if a.0.is_none() || b.0.is_none() {
-                        b.0.cmp(&a.0)
-                    } else {
-                        a.0.cmp(&b.0)
+                if let Some(_bar) = ui.tab_bar("##tweak_tabs") {
+                    if let Some(_tab) = ui.tab_item(tr("General")) {
+                        if ui.button(tr("Preferences")) {
+                            self.show_preferences = !self.show_preferences;
+                        }
+                        if ui.is_item_hovered() {
+                            ui.tooltip_text(tr("Options for how swQolSuite itself behaves."));
+                        }
+                        self.render_general(ui);
+                        self.render_tab_placement_transform(ui);
                     }
-                }) {
-                    let mut render = || {
-                        for i in &mut tweak_indices {
-                            if let Err(e) = self.tweaks[*i].0.render(ui) {
-                                self.errors.entry(self.tweaks[*i].0.title().to_owned()).or_default().push(e);
-                                self.show = true;
-                            }
-                        }
-
-                        for (tw, _) in &mut self.tweaks {
-                            if let Err(e) = tw.render_category(ui, category.as_deref()) {
-                                self.errors.entry(tw.title().to_owned()).or_default().push(e);
-                                self.show = true;
-                            }
-                        }
-                    };
-
-                    if let Some(category) = &category {
-                        if ui.collapsing_header(category, TreeNodeFlags::empty()) {
-                            ui.indent_by(8.0);
-                            render();
-                            ui.unindent_by(8.0);
-                        }
-                    } else {
-                        render();
+                    if let Some(_tab) = ui.tab_item(tr("Edit Tweaks")) {
+                        self.render_edit_tweaks(ui);
+                        self.render_tab_placement_transform(ui);
+                    }
+                    if let Some(_tab) = ui.tab_item(tr("Editor Tools")) {
+                        self.render_editor_tools(ui);
                     }
                 }
             });
+
+        if self.show_credits {
+            render_credits(ui, &mut self.show_credits);
+        }
+
+        if self.show_preferences {
+            let prefs = &mut self.preferences;
+            ui.window(format!("{}###swqols_preferences", tr("Preferences")))
+                .opened(&mut self.show_preferences)
+                .no_nav()
+                .always_auto_resize(true)
+                .position([450., 50.], Condition::FirstUseEver)
+                .build(|| prefs.render(ui));
+        }
 
         if !self.errors.is_empty() {
             ui.window("Errors")
@@ -362,7 +775,12 @@ impl ImguiRenderLoop for MainHud {
     }
 
     fn message_filter(&self, io: &Io) -> MessageFilter {
-        if self.show && (io.want_capture_keyboard || io.want_capture_mouse) {
+        if tweaks::MODAL_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire) {
+            return MessageFilter::InputKeyboard | MessageFilter::InputMouse;
+        }
+        let overlay = tweaks::OVERLAY_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire)
+            || tweaks::SIGN_PAINT_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire);
+        if (self.show || overlay) && (io.want_capture_keyboard || io.want_capture_mouse) {
             return MessageFilter::InputKeyboard | MessageFilter::InputMouse;
         }
 

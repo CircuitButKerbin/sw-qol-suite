@@ -4,14 +4,15 @@ use hudhook::imgui;
 use num_traits::ToBytes;
 use serde::{Deserialize, Serialize};
 
-use crate::tweaks::{Defaults, NumberInjection, TweakBuilder};
+use crate::tweaks::{Defaults, EditSection, NumberInjection, TweakBuilder};
 
-use super::{Setting, SettingImpl};
+use super::{translated_label, translated_tooltip, Setting, SettingImpl};
 
 pub struct SliderBuilder<'b, 'r, N: ToBytes> {
     tweak_builder: &'r mut TweakBuilder<'b>,
     defaults: Defaults<N>,
     config_key: Option<String>,
+    section: Option<EditSection>,
     slider: Slider<N>,
 }
 
@@ -43,6 +44,7 @@ impl<
             tweak_builder,
             defaults,
             config_key: None,
+            section: None,
             slider: Slider {
                 min,
                 max,
@@ -62,6 +64,13 @@ impl<
             tooltip = format!("{tooltip}\n");
         }
         self.slider.tooltip = tooltip;
+        self
+    }
+
+    /// Puts the setting in this section of the Edit Tweaks tab.
+    #[must_use]
+    pub fn section(mut self, section: EditSection) -> Self {
+        self.section = Some(section);
         self
     }
 
@@ -93,7 +102,7 @@ impl<
 
     pub fn build(self) -> anyhow::Result<()> {
         self.tweak_builder
-            .add_setting(Setting::new(self.slider, self.defaults, self.config_key))
+            .add_setting(Setting::new(self.slider, self.defaults, self.config_key, self.section))
     }
 }
 
@@ -136,15 +145,12 @@ impl<N: ToBytes + Copy + fmt::Display + imgui::internal::DataTypeKind> SettingIm
         let mut changed = false;
         ui.disabled(disabled, || {
             ui.set_next_item_width(100.0);
-            if ui.slider(&self.label, self.min, self.max, value) {
+            if ui.slider(translated_label(&self.label), self.min, self.max, value) {
                 changed = true;
             }
         });
         if ui.is_item_hovered() {
-            ui.tooltip_text(format!(
-                "{}(default: {}, vanilla: {})",
-                self.tooltip, defaults.default, defaults.vanilla
-            ));
+            ui.tooltip_text(translated_tooltip(&self.tooltip, defaults));
         }
         if changed {
             self.set(*value)?;

@@ -1,35 +1,27 @@
+use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use anyhow::Context;
-use memory_rs::generate_aob_pattern;
-use retour::GenericDetour;
+use crate::internals::aob;
 
-use crate::tweaks::MemoryRegionExt;
 
-use super::{Defaults, Tweak, TweakConfig};
+use super::settings::toggle::ToggleBuilder;
+use super::{Attached, Member};
+use crate::mem::FnSlot;
 
-type LoadRomFn = extern "fastcall" fn(*mut (), *mut (), usize, *mut ());
-type LoadSaveFn = extern "fastcall" fn(*mut (), *mut (), *mut (), *mut (), *mut ());
+type LoadRomFn = extern "system" fn(*mut (), *mut (), usize, *mut ());
+type LoadSaveFn = extern "system" fn(*mut (), *mut (), *mut (), *mut (), *mut ());
 
-const MULTITHREADED_LOADING_DEFAULTS: Defaults<bool> = Defaults::new(false, false);
-
-static mut LOAD_ROM_FN: Option<LoadRomFn> = None;
-static mut LOAD_SAVE_FN: Option<LoadSaveFn> = None;
-static mut LOAD_ROM_THREAD: Option<JoinHandle<()>> = None;
+static LOAD_ROM_FN: FnSlot<LoadRomFn> = FnSlot::new();
+static LOAD_SAVE_FN: FnSlot<LoadSaveFn> = FnSlot::new();
+// Started by the load_rom hook, joined by the load_save hook.
+static LOAD_ROM_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 pub struct MultithreadedLoadingTweak;
 
-impl TweakConfig for MultithreadedLoadingTweak {
-    const CONFIG_ID: &'static str = "multithreaded_loading_tweak";
-}
-
-impl Tweak for MultithreadedLoadingTweak {
-    #[allow(clippy::too_many_lines)]
-    fn new(builder: &mut super::TweakBuilder) -> anyhow::Result<Self>
-    where
-        Self: Sized,
-    {
-        builder.set_category(Some("Performance"));
+impl Member for MultithreadedLoadingTweak {
+    fn attach<'b, 'r>(toggle: ToggleBuilder<'b, 'r>) -> Attached<'b, 'r, Self> {
+        let region = toggle.builder().region;
 
         // --- multithreaded loading
 
@@ -37,116 +29,61 @@ impl Tweak for MultithreadedLoadingTweak {
         // kind of a wildly unsafe change but I haven't had any issues with it so far
         // note that subdividing this further (ie. load_audio on another thread) DID lead to issues when exiting a world
         let load_rom_detour = unsafe {
-            extern "fastcall" fn hook(
+            extern "system" fn hook(
                 param_1: *mut (),
                 param_2: *mut (),
                 param_3: usize,
                 param_4: *mut (),
             ) {
-                unsafe {
-                    let param_1_ptr = param_1 as usize;
-                    let param_2_ptr = param_2 as usize;
-                    let param_3_ptr = param_3;
-                    let param_4_ptr = param_4 as usize;
-                    let thread = std::thread::Builder::new()
-                        .name("load_rom".to_owned())
-                        .spawn(move || {
-                            let load_rom: LoadRomFn = LOAD_ROM_FN.unwrap_unchecked();
-                            load_rom(
-                                param_1_ptr as _,
-                                param_2_ptr as _,
-                                param_3_ptr as _,
-                                param_4_ptr as _,
-                            );
-                        })
-                        .unwrap();
-
-                    LOAD_ROM_THREAD = Some(thread);
+                let param_1_ptr = param_1 as usize;
+                let param_2_ptr = param_2 as usize;
+                let param_3_ptr = param_3;
+                let param_4_ptr = param_4 as usize;
+                let thread = std::thread::Builder::new().name("load_rom".to_owned()).spawn(move || {
+                    LOAD_ROM_FN.get()(param_1_ptr as _, param_2_ptr as _, param_3_ptr as _, param_4_ptr as _);
+                });
+                match thread {
+                    Ok(thread) => {
+                        *LOAD_ROM_THREAD.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread);
+                    },
+                    // no thread to be had: load it here, as the game would
+                    Err(_) => LOAD_ROM_FN.get()(param_1, param_2, param_3, param_4),
                 }
             }
 
             #[rustfmt::skip]
-            let load_rom_fn_addr = builder.region.scan_aob_single(&generate_aob_pattern![
-                0x40, 0x55,                              // PUSH       RBP
-                _,                                       // PUSH       _
-                _,                                       // PUSH       _
-                _,                                       // PUSH       _
-                _, _,                                    // PUSH       _
-                _, _,                                    // PUSH       _
-                _, _,                                    // PUSH       _
-                _, _,                                    // PUSH       _
-                _, 0x8d, 0x6c, _, 0xe1,                  // LEA        RBP,[RSP + -0x1f]
-                0x48, 0x81, 0xec, 0xf8, 0x00, 0x00, 0x00 // SUB        RSP,0xf8
-            ]).context("Error finding load_rom fn addr")?;
+            let load_rom_fn_addr = aob::LOAD_ROM.find(region)?;
 
-            let det = GenericDetour::new(
-                std::mem::transmute::<usize, LoadRomFn>(load_rom_fn_addr),
-                hook,
-            )
-            .context("Failed to detour load_rom fn")?;
-
-            LOAD_ROM_FN = Some(std::mem::transmute::<&(), LoadRomFn>(det.trampoline()));
-
-            det.enable().context("Failed to enable load_rom detour")?;
-
-            det
+            LOAD_ROM_FN.hook(load_rom_fn_addr, hook).context("Failed to detour load_rom fn")?
         };
 
-        // join load_rom thread later on in loading to make sure we don't finish out of order
+        // Join the load_rom thread before load_save starts. load_save needs what load_rom loads
+        // (component definitions, for one): joining after it only worked while load_save spent
+        // its first ~20 s on something else. With that time gone (`missing_files.rs`)
+        // load_save got ahead of load_rom, and addon vehicles silently failed to spawn.
         let load_save_detour = unsafe {
-            extern "fastcall" fn hook(
+            extern "system" fn hook(
                 param_1: *mut (),
                 param_2: *mut (),
                 param_3: *mut (),
                 param_4: *mut (),
                 param_5: *mut (),
             ) {
-                unsafe {
-                    let load_save: LoadSaveFn = LOAD_SAVE_FN.unwrap_unchecked();
-                    load_save(param_1, param_2, param_3, param_4, param_5);
-                    if let Some(handle) = LOAD_ROM_THREAD.take() {
-                        handle.join().unwrap();
-                    }
+                let handle = LOAD_ROM_THREAD.lock().unwrap_or_else(PoisonError::into_inner).take();
+                if let Some(handle) = handle {
+                    // a panic on that thread has already been reported; nothing to do about it here
+                    let _ = handle.join();
                 }
+                LOAD_SAVE_FN.get()(param_1, param_2, param_3, param_4, param_5);
             }
 
             #[rustfmt::skip]
             #[allow(unused_parens)]
-            let load_save_fn_addr = builder.region.scan_aob_single(&generate_aob_pattern![
-                _, 0x89, 0x5c, _, 0x18,                           // MOV        qword ptr [RSP + 0x18],RBX
-                _, 0x89, 0x54, _, 0x10,                           // MOV        qword ptr [RSP + 0x10],RDX
-                _,                                                // PUSH       _
-                _,                                                // PUSH       _
-                _,                                                // PUSH       _
-                _, _,                                             // PUSH       _
-                _, _,                                             // PUSH       _
-                _, _,                                             // PUSH       _
-                _, _,                                             // PUSH       _
-                _, 0x8d, 0x6c, _, 0xe1,                           // LEA        RBP,[RSP + -0x1f]
-                0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00          // SUB        RSP,0xa0 on 1.12.7
-            ]).context("Error finding load_save fn addr")?;
+            let load_save_fn_addr = aob::LOAD_SAVE.find(region)?;
 
-            let det = GenericDetour::new(
-                std::mem::transmute::<usize, LoadSaveFn>(load_save_fn_addr),
-                hook,
-            )
-            .context("Failed to detour load_save fn")?;
-
-            LOAD_SAVE_FN = Some(std::mem::transmute::<&(), LoadSaveFn>(det.trampoline()));
-
-            det.enable().context("Failed to enable load_save detour")?;
-
-            det
+            LOAD_SAVE_FN.hook(load_save_fn_addr, hook).context("Failed to detour load_save fn")?
         };
 
-        builder
-            .toggle("Multithreaded Loading (experimental)", MULTITHREADED_LOADING_DEFAULTS)
-            .tooltip("EXPERIMENTAL!\nSplits asset loading into a separate thread, reducing world load time by ~40%.\nI haven't had any issues using this but I wouldn't be suprised if there are unknown edge cases.")
-            .config_key("multithreaded_loading")
-            .detour(load_rom_detour, false)
-            .detour(load_save_detour, false)
-            .build()?;
-
-        Ok(Self)
+        Ok((Self, toggle.detour(load_rom_detour, false).detour(load_save_detour, false)))
     }
 }

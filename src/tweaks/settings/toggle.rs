@@ -1,13 +1,14 @@
 use memory_rs::internal::injections::{Inject, Injection};
 
-use crate::tweaks::{Defaults, DetourUntyped, TweakBuilder};
+use crate::tweaks::{Defaults, DetourUntyped, EditSection, TweakBuilder};
 
-use super::{Setting, SettingImpl};
+use super::{translated_label, translated_tooltip, Setting, SettingImpl};
 
 pub struct ToggleBuilder<'b, 'r> {
     tweak_builder: &'r mut TweakBuilder<'b>,
     defaults: Defaults<bool>,
     config_key: Option<String>,
+    section: Option<EditSection>,
     toggle: Toggle,
 }
 
@@ -23,6 +24,7 @@ impl<'b, 'r> ToggleBuilder<'b, 'r> {
             tweak_builder,
             defaults,
             config_key: None,
+            section: None,
             toggle: Toggle {
                 tooltip: String::new(),
                 label: label.into(),
@@ -34,6 +36,12 @@ impl<'b, 'r> ToggleBuilder<'b, 'r> {
         }
     }
 
+    /// The builder of the tweak this toggle is for: where to look for the code to patch.
+    #[must_use]
+    pub fn builder(&self) -> &TweakBuilder<'b> {
+        self.tweak_builder
+    }
+
     #[must_use]
     pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
         let mut tooltip: String = tooltip.into();
@@ -41,6 +49,13 @@ impl<'b, 'r> ToggleBuilder<'b, 'r> {
             tooltip = format!("{tooltip}\n");
         }
         self.toggle.tooltip = tooltip;
+        self
+    }
+
+    /// Puts the setting in this section of the Edit Tweaks tab.
+    #[must_use]
+    pub fn section(mut self, section: EditSection) -> Self {
+        self.section = Some(section);
         self
     }
 
@@ -82,7 +97,7 @@ impl<'b, 'r> ToggleBuilder<'b, 'r> {
 
     pub fn build(self) -> anyhow::Result<()> {
         self.tweak_builder
-            .add_setting(Setting::new(self.toggle, self.defaults, self.config_key))
+            .add_setting(Setting::new(self.toggle, self.defaults, self.config_key, self.section))
     }
 }
 
@@ -151,15 +166,13 @@ impl SettingImpl<bool> for Toggle {
 
         let mut changed = false;
         ui.disabled(disabled, || {
-            if ui.checkbox(&self.label, value) {
+            if ui.checkbox(translated_label(&self.label), value) {
                 changed = true;
             }
         });
-        if ui.is_item_hovered() {
-            ui.tooltip_text(format!(
-                "{}(default: {}, vanilla: {})",
-                self.tooltip, defaults.default, defaults.vanilla
-            ));
+        // tooltips still show on greyed-out toggles (e.g. to say why)
+        if ui.is_item_hovered_with_flags(hudhook::imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
+            ui.tooltip_text(translated_tooltip(&self.tooltip, defaults));
         }
         if changed {
             self.set(*value)?;

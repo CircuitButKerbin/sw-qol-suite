@@ -1,0 +1,177 @@
+//! Shared helpers for reading the game's memory and calling its functions.
+//!
+//! Everything a tweak needs to poke at raw addresses lives here, so the `unsafe` that can't be
+//! avoided is written (and bounds-checked) once. Nothing here knows about a particular game
+//! structure: that's [`crate::internals`].
+
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use hudhook::windows::Win32::System::Memory::{
+    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
+};
+use retour::{Function, GenericDetour};
+
+/// Whether `addr` could be a user-mode pointer at all. Says nothing about it being mapped.
+#[must_use]
+pub fn ok(addr: usize) -> bool {
+    (0x10000..0x7fff_ffff_0000).contains(&addr)
+}
+
+/// Whether `len` bytes at `addr` are committed and readable right now.
+///
+/// A system call, so not for hot paths: it's for pointers we kept across frames and can't
+/// otherwise tell are still mapped. It can't tell whether the memory still holds the same
+/// object, so pair it with a check of the contents (e.g. the vtable).
+#[must_use]
+pub fn readable(addr: usize, len: usize) -> bool {
+    if !ok(addr) || len == 0 {
+        return false;
+    }
+    let Some(end) = addr.checked_add(len) else { return false };
+    let mut at = addr;
+    while at < end {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: `info` is a valid out buffer of the size passed; any address may be queried.
+        let got = unsafe { VirtualQuery(Some(at as *const _), &raw mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        if got == 0 || info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)).0 != 0 {
+            return false;
+        }
+        at = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+    }
+    true
+}
+
+/// # Safety
+/// `addr` must be readable for `size_of::<T>()` bytes, and those bytes a valid `T`.
+#[must_use]
+pub unsafe fn rd<T: Copy>(addr: usize) -> T {
+    std::ptr::read_unaligned(addr as *const T)
+}
+
+/// # Safety
+/// `addr` must be writable for `size_of::<T>()` bytes.
+pub unsafe fn wr<T: Copy>(addr: usize, v: T) {
+    std::ptr::write_unaligned(addr as *mut T, v);
+}
+
+/// Little-endian read of `size` (≤ 16) bytes.
+///
+/// # Safety
+/// `ptr` must be readable for `size` bytes.
+#[must_use]
+pub unsafe fn read_bits(ptr: usize, size: usize) -> u128 {
+    let mut b = [0u8; 16];
+    std::ptr::copy_nonoverlapping(ptr as *const u8, b.as_mut_ptr(), size.min(16));
+    u128::from_le_bytes(b)
+}
+
+/// Replaces the bits of `mask` in the `size` (≤ 16) bytes at `ptr` with those of `bits`.
+///
+/// # Safety
+/// `ptr` must be readable and writable for `size` bytes.
+pub unsafe fn write_bits(ptr: usize, size: usize, mask: u128, bits: u128) {
+    let new = (read_bits(ptr, size) & !mask) | (bits & mask);
+    std::ptr::copy_nonoverlapping(new.to_le_bytes().as_ptr(), ptr as *mut u8, size.min(16));
+}
+
+/// Target of the `call rel32` instruction at `at`.
+///
+/// # Safety
+/// `at` must be readable for 5 bytes.
+pub unsafe fn call_target(at: usize) -> anyhow::Result<usize> {
+    anyhow::ensure!(rd::<u8>(at) == 0xe8, "expected a call at {at:#x}");
+    let rel: i32 = rd(at + 1);
+    Ok((at + 5).wrapping_add_signed(rel as isize))
+}
+
+/// Entry `offset` (in bytes) of the vtable of the object at `obj`, as a function pointer.
+///
+/// # Safety
+/// `obj` must be a live polymorphic object whose vtable has a function of type `F` there.
+#[must_use]
+pub unsafe fn vfunc<F: Function>(obj: usize, offset: usize) -> F {
+    F::from_ptr(rd::<usize>(rd::<usize>(obj) + offset) as *const ())
+}
+
+/// A game function found at runtime: either one we call directly, or the trampoline of one we
+/// detoured (i.e. "the original").
+///
+/// Replaces `static mut FOO: Option<fn(..)>` plus a `transmute` at every use. Typical use:
+///
+/// ```ignore
+/// type UpdateFn = extern "system" fn(usize, usize);
+/// static UPDATE_FN: FnSlot<UpdateFn> = FnSlot::new();
+///
+/// extern "system" fn update_hook(a: usize, b: usize) {
+///     UPDATE_FN.get()(a, b);
+/// }
+///
+/// let detour = unsafe { UPDATE_FN.hook(addr, update_hook)? };
+/// ```
+pub struct FnSlot<F> {
+    addr: AtomicUsize,
+    _fn: PhantomData<F>,
+}
+
+impl<F> FnSlot<F> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { addr: AtomicUsize::new(0), _fn: PhantomData }
+    }
+}
+
+impl<F> Default for FnSlot<F> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<F: Function> FnSlot<F> {
+    /// # Safety
+    /// `addr` must be a function with `F`'s signature and calling convention, and stay one for
+    /// as long as the slot may be read. Everything [`get`](Self::get) hands out relies on this.
+    pub unsafe fn set(&self, addr: usize) {
+        self.addr.store(addr, Ordering::Release);
+    }
+
+    /// The function, if the slot has been set.
+    #[must_use]
+    pub fn try_get(&self) -> Option<F> {
+        let addr = self.addr.load(Ordering::Acquire);
+        // SAFETY: a non-zero address was vouched for by the caller of `set`.
+        (addr != 0).then(|| unsafe { F::from_ptr(addr as *const ()) })
+    }
+
+    /// The function.
+    ///
+    /// # Panics
+    /// If the slot was never set. A detour's slot is set before the detour is enabled, so its
+    /// hook can rely on this.
+    #[must_use]
+    pub fn get(&self) -> F {
+        self.try_get().expect("FnSlot read before it was set")
+    }
+
+    /// Detours the function at `addr` to `hook` and stores the trampoline (the way to call the
+    /// original) in this slot. The detour is returned disabled; dropping it removes it.
+    ///
+    /// # Safety
+    /// `addr` must be the entry of a function with `F`'s signature and calling convention.
+    pub unsafe fn detour(&self, addr: usize, hook: F) -> anyhow::Result<GenericDetour<F>> {
+        let detour = GenericDetour::new(F::from_ptr(addr as *const ()), hook)?;
+        self.set(std::ptr::from_ref::<()>(detour.trampoline()) as usize);
+        Ok(detour)
+    }
+
+    /// [`detour`](Self::detour), enabled straight away.
+    ///
+    /// # Safety
+    /// As for [`detour`](Self::detour); also, `hook` starts running on the game's threads
+    /// immediately.
+    pub unsafe fn hook(&self, addr: usize, hook: F) -> anyhow::Result<GenericDetour<F>> {
+        let detour = self.detour(addr, hook)?;
+        detour.enable()?;
+        Ok(detour)
+    }
+}
