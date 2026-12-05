@@ -1147,3 +1147,30 @@ pub const CTRL_CLICK_EYEDROP: Aob = Aob {
         0x48, 0x8b, 0x4c, 0x24, 0x68 // MOV        RCX,qword ptr [RSP + 0x68]
     ],
 };
+
+// ---------------------------------------------------------------------------------------
+// crash_notes
+
+#[rustfmt::skip]
+pub const CRASH_NOTE_SET: Aob = Aob {
+    finds: "entry of `FUN_1401cc590(key, value)`, which sets a note of the game's crash report",
+    version: version::V1_15_27,
+    build: || generate_aob_pattern![
+        0x40, 0x53, 0x56, 0x57,                         // PUSH RBX,RSI,RDI
+        0x48, 0x83, 0xec, _,                            // SUB  RSP,0x20
+        0x48, 0x8b, 0xf2,                               // MOV  RSI,RDX (value)
+        0x48, 0x8b, 0xf9,                               // MOV  RDI,RCX (key)
+        0xe8, _, _, _, _,                               // CALL FUN_1401cc130 (the crash reporter)
+        0x48, 0x8b, 0xd8,                               // MOV  RBX,RAX
+        0x80, 0x78, _, 0x00,                            // CMP  byte [RAX+0x70],0 (enabled)
+        0x0f, 0x84, _, _, _, _,                         // JZ   out
+        0x48, 0x83, 0x38, 0x00,                         // CMP  qword [RAX],0 (its shared block)
+        0x0f, 0x84, _, _, _, _,                         // JZ   out
+        0x48, 0x89, 0x6c, 0x24, _,                      // MOV  [RSP+0x40],RBP
+        0x4c, 0x89, 0x74, 0x24, _,                      // MOV  [RSP+0x48],R14
+        0x4c, 0x89, 0x7c, 0x24, _,                      // MOV  [RSP+0x50],R15
+        0x4c, 0x8d, 0x78, _,                            // LEA  R15,[RAX+0x28] (its lock)
+        0x49, 0x8b, 0xcf,                               // MOV  RCX,R15
+        0xff, 0x15, _, _, _, _                          // CALL EnterCriticalSection
+    ],
+};
