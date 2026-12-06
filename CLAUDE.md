@@ -8,6 +8,8 @@ split by what it knows:
 | `src/tweaks/` | What each tweak does: its hooks, state, settings and UI. |
 | `src/internals/` | How the game is built: byte patterns (`aob.rs`) and structure layouts (everything else). |
 | `src/mem.rs` | Raw memory access and calling game functions. Nothing game-specific. |
+| `src/stack.rs` | Walking another thread's stack. Nothing game-specific. |
+| `src/unload.rs` | What an eject has to wait for before the DLL can be freed. |
 | `src/overlay.rs` | Drawing over the 3D view: `Camera` (projection), `Painter`, colours. Knows nothing about the editor or where the camera comes from. |
 
 Overlays drawn over the vehicle editor are `Layer`s in `src/tweaks/editor_overlay/`, one module
@@ -70,12 +72,28 @@ Rules:
   values in registers, or to touch the caller's stack: the compiler's prologue and register use
   aren't yours to assume. If the injected call site can put the values in RCX/RDX/R8/R9, declare
   a normal `extern "system" fn` with arguments instead (see `hook_ctrl_click`).
+- **Nothing of ours may still be running when the DLL is freed.** Start threads with
+  `unload::spawn` (never `std::thread::spawn`), and hold an `unload::Busy` in a hook whose
+  original can run for longer than a frame (`load_save`). The eject waits for both, and then
+  for every thread's stack to be clear of the DLL (`unload::wait_until_outside`).
+- **Keep detours as the `mem::Hook` that `FnSlot::hook`/`detour` return**, never a bare
+  `GenericDetour`: a `Hook` is disabled when dropped but its trampoline is never freed, so a
+  thread that is in the hook when it is removed can still call the original.
 - **Mark a function `unsafe` only if it has a real safety contract**, and say what it is in a
   `# Safety` section. A function that just flips atomics is safe. Put a `// SAFETY:` comment on
   `unsafe` blocks whose justification isn't obvious from the line above (e.g. "the pattern
   matches the entry of X" before hooking it).
 - No `#[no_mangle]` on hooks, and no `unsafe impl Send/Sync`: use `Arc` and plain addresses
   (`usize`) so the tweak is `Send + Sync` on its own.
+
+### `suspend-on-patch`
+
+A Cargo feature, off by default (`--features suspend-on-patch`). With it, `mem::Hook` stops the
+game's other threads while a detour is put in or taken out (`src/suspend.rs`), and
+`mem::batch()` collects the toggles made while its guard is alive so that they are applied
+under one stop: use it around anything that toggles many detours at once. Check a change to
+`mem.rs` both ways (`clippy` with and without the feature). A build with it sets the
+`sw-qol.suspend-on-patch` crash note to `true`.
 
 ## Byte patterns (AOBs)
 

@@ -41,6 +41,8 @@ fn agrees(before: &[Node], kept: &[Kept], after: &[Node]) -> bool {
 }
 
 extern "system" fn merge_hook(nodes: usize) {
+    // the merge can take seconds, on the loading thread: hold off an eject until it returns
+    let _busy = crate::unload::Busy::enter();
     let original = MERGE_FN.get();
     let (enabled, recording) = (ENABLED.load(Ordering::Acquire), profiler::recording());
     if !enabled && !recording {
@@ -93,7 +95,7 @@ extern "system" fn merge_hook(nodes: usize) {
 }
 
 pub struct FastNodeMergeTweak {
-    detour: Option<retour::GenericDetour<MergeFn>>,
+    detour: Option<crate::mem::Hook<MergeFn>>,
 }
 
 impl Member for FastNodeMergeTweak {

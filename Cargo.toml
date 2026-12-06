@@ -1,6 +1,6 @@
 [package]
 name = "swqols"
-version = "0.4.1+XG-JEB"
+version = "0.4.2+XG-JEB"
 repository = "https://github.com/CircuitButKerbin/sw-qol-suite"
 authors = ["PieKing1215", "HvTcCore"]
 license = "MIT OR Apache-2.0"
@@ -46,5 +46,11 @@ winapi = { version = "0.3", features = [
     "winnls",
     "winbase",
     "winerror",
+    "heapapi",
 ] }
 png = "0.17"
+
+[features]
+# Stop the game's other threads while a detour is put in or taken out (`src/suspend.rs`).
+# Off by default
+suspend-on-patch = []

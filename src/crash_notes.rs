@@ -13,6 +13,7 @@
 //! | `sw-qol.version` | the build's version; ` (ejected)` is added when the suite unloads |
 //! | `sw-qol.wine` | `true` under Wine/Proton, else `false` |
 //! | `sw-qol.wine-version` | Wine's version (only under Wine) |
+//! | `sw-qol.suspend-on-patch` | `true` if the build has the `suspend-on-patch` feature, else `false` |
 //! | `sw-qol.failed` | what failed to load (tweak ids, comma separated); empty when nothing did |
 
 use std::ffi::{c_char, CString};
@@ -30,6 +31,7 @@ static SET_NOTE: FnSlot<SetNoteFn> = FnSlot::new();
 const VERSION: &str = "sw-qol.version";
 const WINE: &str = "sw-qol.wine";
 const WINE_VERSION: &str = "sw-qol.wine-version";
+const SUSPEND_ON_PATCH: &str = "sw-qol.suspend-on-patch";
 const FAILED: &str = "sw-qol.failed";
 
 /// Finds the game's setter and writes the suite's notes. `failed` is what didn't load.
@@ -44,6 +46,7 @@ pub fn init(region: &MemoryRegion, failed: &[&str]) -> anyhow::Result<()> {
     if let Some(version) = wine {
         set(WINE_VERSION, &version);
     }
+    set(SUSPEND_ON_PATCH, if cfg!(feature = "suspend-on-patch") { "true" } else { "false" });
     // always, so a list left by an earlier copy of the suite (ejected since) doesn't stay
     set(FAILED, &failed.join(","));
     Ok(())

@@ -11,7 +11,6 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use memory_rs::internal::memory_region::MemoryRegion;
-use retour::GenericDetour;
 
 use crate::internals::{aob, crt};
 use crate::mem::{call_target, FnSlot};
@@ -19,7 +18,7 @@ use crate::mem::{call_target, FnSlot};
 type FsopenFn = extern "C" fn(*const c_char, *const c_char, i32) -> usize;
 type ErrnoFn = extern "C" fn() -> *mut i32;
 
-static DETOUR: Mutex<Option<GenericDetour<FsopenFn>>> = Mutex::new(None);
+static DETOUR: Mutex<Option<crate::mem::Hook<FsopenFn>>> = Mutex::new(None);
 static ORIGINAL: FnSlot<FsopenFn> = FnSlot::new();
 static ERRNO: FnSlot<ErrnoFn> = FnSlot::new();
 static USERS: AtomicUsize = AtomicUsize::new(0);

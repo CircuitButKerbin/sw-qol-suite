@@ -12,13 +12,12 @@ use std::sync::Mutex;
 
 use crate::internals::aob;
 use memory_rs::internal::memory_region::MemoryRegion;
-use retour::GenericDetour;
 
 use crate::mem::FnSlot;
 
 type DtorFn = extern "system" fn(usize, u32) -> usize;
 
-static DETOUR: Mutex<Option<GenericDetour<DtorFn>>> = Mutex::new(None);
+static DETOUR: Mutex<Option<crate::mem::Hook<DtorFn>>> = Mutex::new(None);
 static ORIGINAL: FnSlot<DtorFn> = FnSlot::new();
 static USERS: AtomicUsize = AtomicUsize::new(0);
 

@@ -37,7 +37,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use hudhook::imgui::Ui;
-use retour::GenericDetour;
 
 use super::settings::{translated_label, translated_tooltip};
 use super::{now_ms, Defaults, EditSection, EditorTool, Tweak, TweakConfig};
@@ -229,7 +228,7 @@ pub(crate) unsafe fn editor_camera(editor: usize, size: [f32; 2]) -> Camera {
 const DRAW_ORDER: [usize; 4] = [0, 1, 3, 2];
 
 pub struct EditorOverlayTweak {
-    camera_detour: GenericDetour<CameraUpdateFn>,
+    camera_detour: crate::mem::Hook<CameraUpdateFn>,
 
     layers: [Box<dyn Layer>; 4],
     /// The editor `bodies` was read from; 0 for none.

@@ -22,7 +22,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::internals::aob;
-use retour::GenericDetour;
 
 use super::settings::toggle::ToggleBuilder;
 use super::{Attached, Member};
@@ -96,7 +95,7 @@ extern "C" fn translate_hook(out: *mut u8, key: *const u8) -> *mut u8 {
 }
 
 pub struct FastTranslationsTweak {
-    _translate: GenericDetour<TranslateFn>,
+    _translate: crate::mem::Hook<TranslateFn>,
 }
 
 impl Member for FastTranslationsTweak {

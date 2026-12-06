@@ -23,7 +23,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use hudhook::imgui::Ui;
-use retour::GenericDetour;
 use super::editor_overlay::current_editor;
 use super::{file_dialog, EditorTool, Tweak, TweakConfig};
 use crate::i18n::{mark, tr};
@@ -146,7 +145,7 @@ fn start_picking(import: bool, title: String) {
         return;
     }
     *PROBLEM.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    let spawned = std::thread::Builder::new().name("swqols file picker".to_owned()).spawn(move || {
+    let spawned = crate::unload::spawn("swqols file picker", move || {
         pick(import, &title);
         PICKING.store(false, Ordering::Release);
     });
@@ -156,7 +155,7 @@ fn start_picking(import: bool, title: String) {
 }
 
 pub struct VehicleFileTweak {
-    selected_entry: GenericDetour<SelectedEntryFn>,
+    selected_entry: crate::mem::Hook<SelectedEntryFn>,
 }
 
 impl TweakConfig for VehicleFileTweak {
