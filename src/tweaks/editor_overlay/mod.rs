@@ -212,6 +212,30 @@ pub(crate) fn current_editor() -> Option<usize> {
     (ok(editor) && age <= EDITOR_TIMEOUT_MS).then_some(editor)
 }
 
+const HIDE_IN_MENUS_DEFAULTS: Defaults<bool> = Defaults::new(true, false);
+static HIDE_IN_MENUS: AtomicBool = AtomicBool::new(HIDE_IN_MENUS_DEFAULTS.default);
+const HIDE_IN_LOGIC_DEFAULTS: Defaults<bool> = Defaults::new(true, false);
+static HIDE_IN_LOGIC: AtomicBool = AtomicBool::new(HIDE_IN_LOGIC_DEFAULTS.default);
+
+/// Whether the suite's editor windows and overlays are to stay out of the way: a menu, a dialog
+/// or the inventory is over the editor's 3D view (and the option to hide then is on).
+///
+/// # Safety
+/// `editor` must be a live editor.
+pub(crate) unsafe fn hidden_by_menu(editor: usize) -> bool {
+    HIDE_IN_MENUS.load(Ordering::Acquire) && editor::view(editor).is_some_and(|v| v.covered())
+}
+
+/// Whether the overlays drawn over the vehicle are to be left out this frame.
+///
+/// # Safety
+/// `editor` must be a live editor.
+unsafe fn layers_hidden(editor: usize) -> bool {
+    let Some(view) = editor::view(editor) else { return false };
+    (HIDE_IN_MENUS.load(Ordering::Acquire) && view.covered())
+        || (HIDE_IN_LOGIC.load(Ordering::Acquire) && view.mode == editor::MODE_LOGIC)
+}
+
 /// The editor's camera, for a viewport of `size` pixels.
 ///
 /// # Safety
@@ -301,6 +325,25 @@ impl Tweak for EditorOverlayTweak {
             )
             .config_key("hide_axes_while_painting")
             .on_value_changed(|v| placement_helper::HIDE_WHILE_PAINTING.store(v, Ordering::Release))
+            .build()?;
+
+        builder
+            .toggle("Hide Overlays Behind Menus", HIDE_IN_MENUS_DEFAULTS)
+            .section(EditSection::Overlays)
+            .tooltip(
+                "Hides the overlays and the component properties window while the vehicle\n\
+                 browser, the save menu, a dialog or the inventory is open.",
+            )
+            .config_key("hide_overlays_in_menus")
+            .on_value_changed(|v| HIDE_IN_MENUS.store(v, Ordering::Release))
+            .build()?;
+
+        builder
+            .toggle("Hide Overlays In Logic View", HIDE_IN_LOGIC_DEFAULTS)
+            .section(EditSection::Overlays)
+            .tooltip("Hides the overlays while the editor is in logic view.")
+            .config_key("hide_overlays_in_logic")
+            .on_value_changed(|v| HIDE_IN_LOGIC.store(v, Ordering::Release))
             .build()?;
 
         // clears EDITOR when the editor is freed; shared with transform_edit
@@ -393,6 +436,10 @@ impl Tweak for EditorOverlayTweak {
             return Ok(());
         };
         // SAFETY: `current_editor` only gives a live editor.
+        if unsafe { layers_hidden(editor) } {
+            return Ok(());
+        }
+        // SAFETY: as above.
         let shown = self.layers.each_ref().map(|layer| unsafe { layer.shown(editor) });
         if !shown.contains(&true) {
             return Ok(());

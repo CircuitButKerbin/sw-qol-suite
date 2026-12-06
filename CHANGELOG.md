@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 - Experimental feature `suspend-on-patch` for improved safety when toggling tweaks.
+- Workbench overlays and the component properties window hide while the vehicle browser, the save menu, a dialog or the inventory is open, and the overlays hide in logic view.
+
+### Changed
+- Workbench overlays and windows disappear as soon as the editor is left, instead of up to half a second later.
+
+### Fixed
+- Crash when exiting from a world to the main menu shortly after using the vehicle editor.
+- The component properties window closing when its title bar was clicked while the suite's menu was hidden with [~].
 
 ## [0.4.2] 2026-12-06
 

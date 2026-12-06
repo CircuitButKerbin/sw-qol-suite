@@ -14,12 +14,19 @@ This fork includes improvents for running within proton, and several utilities f
 ## READ THIS FIRST
 swQolSuite uses low level techniques (DLL injection + runtime patching) to modify the game since there's no other way to do it.<br/>
 Due to the nature of these methods, there is **NO** guarantee about stability.
+
+### Note to users of mod-loading frameworks
+swQolSuite can make no guarentees about it's stability when used along-side other injected mods. 
+
+<br/>
+
+**If you experience crashes or bugs while using swQolSuite alongside these frameworks, ensure your bug can be reproduced without them before reporting.**
 <br/>
 
 **If something goes wrong it will most likely crash your game, so please save your work often.**
 <br/>
 
-Stablity during injecting/ejection has been improved, but may still be unstable. If you have any other applications hooking into stormworks, note this is unsupported and may result in crashes when you eject. Note that setting some values outside of their vanilla ranges may cause the game to crash when the value is entered, or when the vehicle is spawned. **Save before trying extreme values.**<br/>
+Stablity during injecting/ejection has been improved, but may still be unstable. Note that setting some values outside of their vanilla ranges may cause the game to crash when the value is entered, or when the vehicle is spawned. **Save before trying extreme values.**<br/>
 
 **swQolSuite will likely be flagged by your Windows/antivirus** (`Trojan:Win32/Wacatac.B!ml`) due to the tool needing to modify the memory of the game's process. You can verify the safety of the tool through building from source, and ensuring you have a release build that is signed. See the [Download](#download) section on how to verify a copy of a release build.
 

@@ -320,7 +320,8 @@ impl Tweak for ComponentPropertiesTweak {
     fn constant_render(&mut self, ui: &Ui) -> anyhow::Result<()> {
         let mut wants_input = false;
         if SHOW.load(Ordering::Acquire) {
-            if let Some(editor) = current_editor() {
+            // SAFETY: `current_editor` only gives a live editor.
+            if let Some(editor) = current_editor().filter(|&e| unsafe { !super::editor_overlay::hidden_by_menu(e) }) {
                 unsafe { wants_input = Self::window(ui, editor) };
             }
         }
@@ -363,7 +364,10 @@ impl ComponentPropertiesTweak {
 
         let title = component_title(selected, &comp_class);
         let size = ui.io().display_size;
-        let mut wants_input = false;
+        // A collapsed window doesn't run the closure below. The pointer can still be on its
+        // title bar (to expand or drag it), and that click must not reach the game, where it
+        // would deselect the component and close this window.
+        let mut wants_input = ui.io().want_capture_mouse;
 
         ui.window(format!("{}###swqols_component_properties", tr1("Component: {}", &title)))
             .position([size[0] - 380.0, 140.0], Condition::FirstUseEver)

@@ -1,6 +1,6 @@
 //! The vehicle editor, `c_game_state_vehicle_editor` (object size `0x9cf8` on 1.15.27).
 
-use crate::mem::rd;
+use crate::mem::{ok, rd};
 
 /// Offsets into the editor (1.15.27).
 pub mod off {
@@ -41,6 +41,14 @@ pub mod off {
     pub const ED_PANEL: usize = 0x8f0; // property panel: +0 component, +8 ring<ptr element>
     pub const PANEL_ELEMENTS: usize = 0x8;
     pub const ED_INTERFACE: usize = 0x8a8; // c_ui_vehicle_editor_interface*
+    // Which of the interface's screens is up, set by `FUN_14062f480(interface, ui, screen)`: 1 the
+    // editor itself, 2 the load menu (vehicle browser), 3 the save menu, the rest dialogs
+    // (workshop upload, confirmations, ...). The previous one is kept at `+0x5c`.
+    pub const IF_SCREEN: usize = 0x58; // i32
+    pub const IF_INVENTORY: usize = 0x150; // component inventory*
+    // u8, whether the inventory is open, set by `FUN_1406317a0(interface, ui, open)` (UI events
+    // 0x65/0x66 toggle it; leaving build mode or screen 1 closes it)
+    pub const INV_OPEN: usize = 0x88;
     pub const ED_PAINT_COLOR: usize = 0x8b0; // u32 RGBA
     pub const ED_PALETTE: usize = 0xe60; // ring<u32>* (custom palette, in the settings block)
     pub const ED_PRESETS: usize = 0x20d8; // ring<u32> inline (preset colours)
@@ -48,6 +56,9 @@ pub mod off {
 
 /// Value of [`off::ED_MODE`] while painting.
 pub const MODE_PAINT: i32 = 10;
+/// Value of [`off::ED_MODE`] in logic view (the toolbar's `logic_02` button). The others, by
+/// toolbar icon: 0 build, 1 `erase`, 2 `select`, 3 `move_axis`, 5 `component`, 7 workshop upload.
+pub const MODE_LOGIC: i32 = 4;
 /// Value of [`off::ED_MODE`] with the selection tool.
 pub const MODE_SELECT: i32 = 8;
 /// Value of [`off::ED_MODE`] in the microcontroller editor, which gets the UI events then.
@@ -55,6 +66,13 @@ pub const MODE_MICROCONTROLLER: i32 = 9;
 /// Value of [`off::ED_SELECT_STATE`] while the selection tool has nothing picked up (1: it is
 /// holding content to place).
 pub const SELECT_STATE_SELECTING: i32 = 0;
+
+/// Value of [`off::IF_SCREEN`] while the editor itself is shown, with no menu or dialog over it.
+pub const SCREEN_EDITOR: i32 = 1;
+/// Value of [`off::IF_SCREEN`] in the load menu (the vehicle browser).
+pub const SCREEN_LOAD: i32 = 2;
+/// Value of [`off::IF_SCREEN`] in the save menu.
+pub const SCREEN_SAVE: i32 = 3;
 
 /// UI event: a file was chosen in the load menu. The handler loads the menu's selected entry.
 pub const UI_EVENT_FILE_CHOSEN: u32 = 0x11;
@@ -101,6 +119,43 @@ pub unsafe fn camera(editor: usize) -> CameraView {
 #[must_use]
 pub unsafe fn mode(editor: usize) -> i32 {
     rd(editor + off::ED_MODE)
+}
+
+/// What the editor is showing: enough to tell whether its 3D view is in sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    /// The interface's screen (see [`SCREEN_EDITOR`]).
+    pub screen: i32,
+    /// Whether the component inventory is open.
+    pub inventory_open: bool,
+    /// The tool mode (see [`MODE_LOGIC`]).
+    pub mode: i32,
+}
+
+impl View {
+    /// Whether a menu, a dialog or the inventory is over the 3D view.
+    #[must_use]
+    pub fn covered(&self) -> bool {
+        self.screen != SCREEN_EDITOR || self.inventory_open
+    }
+}
+
+/// `None` while the editor has no interface.
+///
+/// # Safety
+/// `editor` must be a live editor whose UI exists (not unloaded).
+#[must_use]
+pub unsafe fn view(editor: usize) -> Option<View> {
+    let interface: usize = rd(editor + off::ED_INTERFACE);
+    if !ok(interface) {
+        return None;
+    }
+    let inventory: usize = rd(interface + off::IF_INVENTORY);
+    Some(View {
+        screen: rd(interface + off::IF_SCREEN),
+        inventory_open: ok(inventory) && rd::<u8>(inventory + off::INV_OPEN) != 0,
+        mode: mode(editor),
+    })
 }
 
 // ---------------------------------------------------------------------------------------
