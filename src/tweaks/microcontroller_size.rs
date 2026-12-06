@@ -1,7 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::internals::aob;
-use retour::GenericDetour;
 
 use super::now_ms;
 use super::{Defaults, Tweak, TweakConfig, EditSection};
@@ -92,9 +91,9 @@ unsafe fn layout_designer(designer: usize, w: i32, l: i32, view: u32) {
 #[allow(clippy::struct_field_names)]
 pub struct MicrocontrollerSizeTweak {
     // Kept alive so the detour stays installed; dropping it restores the original bytes.
-    _detour: GenericDetour<EditorUpdateFn>,
-    _designer_detour: GenericDetour<DesignerUpdateFn>,
-    _drag_detour: GenericDetour<NodeDragFn>,
+    _detour: crate::mem::Hook<EditorUpdateFn>,
+    _designer_detour: crate::mem::Hook<DesignerUpdateFn>,
+    _drag_detour: crate::mem::Hook<NodeDragFn>,
 }
 
 impl TweakConfig for MicrocontrollerSizeTweak {

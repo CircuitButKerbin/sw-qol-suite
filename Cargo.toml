@@ -46,5 +46,11 @@ winapi = { version = "0.3", features = [
     "winnls",
     "winbase",
     "winerror",
+    "heapapi",
 ] }
 png = "0.17"
+
+[features]
+# Stop the game's other threads while a detour is put in or taken out (`src/suspend.rs`).
+# Off by default
+suspend-on-patch = []

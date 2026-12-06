@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::internals::aob;
-use retour::GenericDetour;
 
 use super::settings::toggle::ToggleBuilder;
 use super::{Attached, Defaults, Member};
@@ -112,9 +111,9 @@ extern "C" fn draw_hook(img: *mut u8, ctx: usize, render: usize, r9: usize, x: f
 }
 
 pub struct LazyThumbnailsTweak {
-    _set_preview: GenericDetour<SetPreviewFn>,
-    _init: GenericDetour<InitFn>,
-    _draw: GenericDetour<DrawFn>,
+    _set_preview: crate::mem::Hook<SetPreviewFn>,
+    _init: crate::mem::Hook<InitFn>,
+    _draw: crate::mem::Hook<DrawFn>,
 }
 
 impl Member for LazyThumbnailsTweak {

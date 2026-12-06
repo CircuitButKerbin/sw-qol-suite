@@ -24,7 +24,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::internals::aob;
-use retour::GenericDetour;
 
 use super::settings::toggle::ToggleBuilder;
 use super::{Attached, Member};
@@ -121,8 +120,8 @@ unsafe fn culled_draw(
 }
 
 pub struct ScrollListCullingTweak {
-    _draw: GenericDetour<DrawFn>,
-    _draw2: GenericDetour<DrawFn>,
+    _draw: crate::mem::Hook<DrawFn>,
+    _draw2: crate::mem::Hook<DrawFn>,
 }
 
 impl Member for ScrollListCullingTweak {

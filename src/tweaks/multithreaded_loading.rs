@@ -39,7 +39,9 @@ impl Member for MultithreadedLoadingTweak {
                 let param_2_ptr = param_2 as usize;
                 let param_3_ptr = param_3;
                 let param_4_ptr = param_4 as usize;
-                let thread = std::thread::Builder::new().name("load_rom".to_owned()).spawn(move || {
+                // `unload::spawn`: this thread runs the game's loader for many seconds, called
+                // from our closure, and an eject must not free the DLL under it
+                let thread = crate::unload::spawn("load_rom", move || {
                     LOAD_ROM_FN.get()(param_1_ptr as _, param_2_ptr as _, param_3_ptr as _, param_4_ptr as _);
                 });
                 match thread {
@@ -69,6 +71,8 @@ impl Member for MultithreadedLoadingTweak {
                 param_4: *mut (),
                 param_5: *mut (),
             ) {
+                // `load_save` takes many seconds and returns here: hold off an eject until then
+                let _busy = crate::unload::Busy::enter();
                 let handle = LOAD_ROM_THREAD.lock().unwrap_or_else(PoisonError::into_inner).take();
                 if let Some(handle) = handle {
                     // a panic on that thread has already been reported; nothing to do about it here

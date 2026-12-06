@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+- Experimental feature `suspend-on-patch` for improved safety when toggling tweaks.
+
+## [0.4.2] 2026-12-06
+
+### Fixed
+- Typing a value into a component property slider (Ctrl+click or double-click) correctly accepts `inf` and `-inf`.
+- Crash when ejecting while a file picker was open, a profile was being written or a world was loading with Experimental Loading Optimizations.
+- Ejecting now waits until no game thread is still inside the suite, instead of a fixed second, and no longer frees code a game thread may be about to call.
+
 ## [0.4.1] - 2026-12-05
 
 ### Fixed

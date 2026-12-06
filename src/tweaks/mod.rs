@@ -6,7 +6,6 @@ use memory_rs::internal::{
     memory_region::MemoryRegion,
 };
 use num_traits::ToBytes;
-use retour::GenericDetour;
 use serde::{Deserialize, Serialize};
 use settings::{slider::SliderBuilder, toggle::ToggleBuilder, SettingUntyped};
 
@@ -140,7 +139,7 @@ pub fn open_url(url: &'static str) {
     }
     // on a thread of its own: starting the browser can take a moment, and this is called from
     // the render thread
-    let _ = std::thread::Builder::new().name("swqols open url".to_owned()).spawn(move || {
+    let _ = crate::unload::spawn("swqols open url", move || {
         let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
         let (verb, url) = (wide("open"), wide(url));
         // SAFETY: both strings are NUL-terminated and outlive the call.
@@ -472,12 +471,12 @@ pub trait DetourUntyped {
     fn disable(&mut self) -> anyhow::Result<()>;
 }
 
-impl<T: retour::Function> DetourUntyped for GenericDetour<T> {
+impl<T: retour::Function> DetourUntyped for crate::mem::Hook<T> {
     fn enable(&mut self) -> anyhow::Result<()> {
-        unsafe { Ok(GenericDetour::enable(self)?) }
+        unsafe { Ok(crate::mem::Hook::enable(self)?) }
     }
 
     fn disable(&mut self) -> anyhow::Result<()> {
-        unsafe { Ok(GenericDetour::disable(self)?) }
+        unsafe { Ok(crate::mem::Hook::disable(self)?) }
     }
 }

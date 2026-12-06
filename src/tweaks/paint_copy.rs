@@ -73,7 +73,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hudhook::imgui::{Condition, ImColor32, Key, MouseButton, Ui, WindowHoveredFlags};
 use hudhook::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
 use crate::internals::aob;
-use retour::GenericDetour;
 
 use super::editor_overlay::{current_editor, editor_camera};
 use crate::overlay::{Camera, Painter, Prim};
@@ -951,7 +950,7 @@ fn run_file_job(job: impl FnOnce() -> Option<FileResult> + Send + 'static) {
     if FILE_BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("swqols sign paint file".to_owned()).spawn(move || {
+    let spawned = crate::unload::spawn("swqols sign paint file", move || {
         if let Some(result) = job() {
             *FILE_RESULT.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
         }
@@ -1046,7 +1045,7 @@ fn import_clip(path: &Path) -> anyhow::Result<Clip> {
 // ---------------------------------------------------------------------------------------
 
 pub struct PaintCopyTweak {
-    update_detour: GenericDetour<UpdateFn>,
+    update_detour: crate::mem::Hook<UpdateFn>,
     editor: usize,
     defs: HashMap<usize, Option<Arc<DefInfo>>>,
     bodies: Vec<BodySnap>,

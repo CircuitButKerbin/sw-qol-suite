@@ -49,26 +49,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use retour::GenericDetour;
 use winapi::shared::minwindef::FILETIME;
 use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
 use winapi::um::processthreadsapi::{
-    GetCurrentProcessId, GetCurrentThreadId, GetThreadContext, GetThreadTimes, OpenThread, ResumeThread,
-    SuspendThread,
+    GetCurrentProcessId, GetCurrentThreadId, GetThreadTimes, OpenThread, ResumeThread, SuspendThread,
 };
-use winapi::um::tlhelp32::{
-    CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Thread32First, Thread32Next, MODULEENTRY32W,
-    TH32CS_SNAPMODULE, TH32CS_SNAPTHREAD, THREADENTRY32,
-};
-use winapi::um::winnt::{
-    RtlLookupFunctionEntry, RtlVirtualUnwind, CONTEXT, CONTEXT_FULL, HANDLE, THREAD_GET_CONTEXT,
-    THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME, UNW_FLAG_NHANDLER,
-};
+use winapi::um::tlhelp32::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
+use winapi::um::winnt::{HANDLE, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME};
 
 use super::{now_ms, Tweak, TweakConfig};
 use crate::i18n::tr;
 use crate::internals::{aob, transition};
-use crate::mem::{rd, FnSlot};
+use crate::mem::FnSlot;
+use crate::stack::{self, module_ranges, thread_teb};
 
 const MAX_FRAMES: usize = 64;
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(1);
@@ -97,10 +90,6 @@ const MAX_SESSION: Duration = Duration::from_secs(600);
 /// Threads with fewer samples than this share of a phase's busiest thread are left out of the
 /// report.
 const MIN_THREAD_SHARE: f64 = 0.02;
-
-/// `NT_TIB.StackBase` and `TEB.DeallocationStack`: the top and the bottom of a thread's stack.
-const TEB_STACK_BASE: usize = 0x8;
-const TEB_DEALLOCATION_STACK: usize = 0x1478;
 
 /// What the next/current profile is of.
 const MODE_WORKBENCH: u8 = 0;
@@ -150,31 +139,6 @@ struct FileStat {
 /// Files opened during the running profile, by path as the game gave it.
 static FILES: Mutex<Option<HashMap<String, FileStat>>> = Mutex::new(None);
 
-#[link(name = "ntdll")]
-extern "system" {
-    fn NtQueryInformationThread(
-        thread: HANDLE,
-        class: u32,
-        info: *mut std::ffi::c_void,
-        len: u32,
-        returned: *mut u32,
-    ) -> i32;
-}
-
-/// `THREAD_BASIC_INFORMATION` (`NtQueryInformationThread` class 0).
-#[repr(C)]
-struct ThreadBasicInformation {
-    exit_status: i32,
-    teb: usize,
-    client_id: [usize; 2],
-    affinity: usize,
-    priority: i32,
-    base_priority: i32,
-}
-
-#[repr(C, align(16))]
-struct AlignedContext(CONTEXT);
-
 #[derive(Default)]
 struct Samples {
     count: u64,
@@ -204,120 +168,23 @@ struct Target {
     seen: bool,
 }
 
-/// Loaded module address ranges `(start, end)`, taken before sampling (looking modules up
-/// while the target is suspended could need the loader lock it holds).
-fn module_ranges() -> Vec<(u64, u64)> {
-    let mut out = Vec::new();
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, 0);
-        if snap.is_null() || snap == winapi::um::handleapi::INVALID_HANDLE_VALUE {
-            return out;
-        }
-        let mut me: MODULEENTRY32W = std::mem::zeroed();
-        #[allow(clippy::cast_possible_truncation)]
-        {
-            me.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
-        }
-        let mut ok = Module32FirstW(snap, &raw mut me);
-        while ok != 0 {
-            let start = me.modBaseAddr as u64;
-            out.push((start, start + u64::from(me.modBaseSize)));
-            ok = Module32NextW(snap, &raw mut me);
-        }
-        CloseHandle(snap);
-    }
-    out
-}
-
-/// What a stack walk may touch.
-struct Bounds<'a> {
-    stack_lo: u64,
-    stack_hi: u64,
-    modules: &'a [(u64, u64)],
-}
-
-impl Bounds<'_> {
-    fn in_stack(&self, p: u64, len: u64) -> bool {
-        p >= self.stack_lo && p.saturating_add(len) <= self.stack_hi
-    }
-
-    fn in_module(&self, pc: u64) -> bool {
-        self.modules.iter().any(|&(a, b)| pc >= a && pc < b)
-    }
-}
-
-/// Register `n` (x64 encoding: 0 = rax, 1 = rcx, ... 15 = r15) of `c`.
-unsafe fn reg(c: &CONTEXT, n: u8) -> u64 {
-    *std::ptr::addr_of!(c.Rax).add(usize::from(n))
-}
-
 /// Captures one stack of `thread` into `frames` (function starts, innermost first).
 ///
 /// # Safety
 /// `thread.handle` must be an open thread handle with suspend and get-context access, and
 /// `thread.teb` that thread's TEB.
 unsafe fn capture(thread: &Target, modules: &[(u64, u64)], frames: &mut [u64; MAX_FRAMES]) -> usize {
-    let thread_handle = thread.handle;
-    if SuspendThread(thread_handle) == u32::MAX {
+    if SuspendThread(thread.handle) == u32::MAX {
         return 0;
     }
-    // Read once it's suspended: the same range `GetCurrentThreadStackLimits` gives.
-    let b = &Bounds {
-        stack_lo: rd::<u64>(thread.teb + TEB_DEALLOCATION_STACK),
-        stack_hi: rd::<u64>(thread.teb + TEB_STACK_BASE),
-        modules,
-    };
-    let thread = thread_handle;
-    let mut ctx: AlignedContext = std::mem::zeroed();
-    ctx.0.ContextFlags = CONTEXT_FULL;
     let mut n = 0;
-    if GetThreadContext(thread, &raw mut ctx.0) != 0 {
-        let c = &mut ctx.0;
-        while n < MAX_FRAMES && b.in_module(c.Rip) && b.in_stack(c.Rsp, 8) {
-            let pc = c.Rip;
-            let rsp = c.Rsp;
-            let mut base = 0u64;
-            let rf = RtlLookupFunctionEntry(pc, &raw mut base, std::ptr::null_mut());
-            if rf.is_null() {
-                // Leaf function: return address is at [rsp].
-                frames[n] = pc;
-                n += 1;
-                c.Rip = *(rsp as *const u64);
-                c.Rsp = rsp + 8;
-                continue;
-            }
-            frames[n] = base + u64::from((*rf).BeginAddress);
+    if let Some((mut ctx, bounds)) = stack::suspended_context(thread.handle, thread.teb, modules) {
+        stack::walk(&mut ctx.0, &bounds, MAX_FRAMES, |_, start| {
+            frames[n] = start;
             n += 1;
-
-            // UNWIND_INFO (RUNTIME_FUNCTION.UnwindData; low bit set = chained entry, which
-            // we don't follow): byte 3 low nibble = frame register, 0 = none.
-            let unwind = *(rf as *const u32).add(2);
-            if unwind & 1 == 0 {
-                let frame_reg = *((base + u64::from(unwind) + 3) as *const u8) & 0x0f;
-                if frame_reg != 0 && !b.in_stack(reg(c, frame_reg), 8) {
-                    break;
-                }
-            }
-
-            let mut handler = std::ptr::null_mut();
-            let mut establisher = 0u64;
-            RtlVirtualUnwind(
-                UNW_FLAG_NHANDLER,
-                base,
-                pc,
-                rf,
-                c,
-                &raw mut handler,
-                &raw mut establisher,
-                std::ptr::null_mut(),
-            );
-            // Each caller frame is higher up the stack; anything else means we're lost.
-            if c.Rsp <= rsp {
-                break;
-            }
-        }
+        });
     }
-    ResumeThread(thread);
+    ResumeThread(thread.handle);
     n
 }
 
@@ -330,18 +197,6 @@ unsafe fn thread_cpu(thread: HANDLE) -> u64 {
     }
     let t = |f: FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
     t(kernel) + t(user)
-}
-
-/// Address of `thread`'s TEB; 0 if it can't be had.
-unsafe fn thread_teb(thread: HANDLE) -> usize {
-    let mut info: ThreadBasicInformation = std::mem::zeroed();
-    #[allow(clippy::cast_possible_truncation)]
-    let len = size_of::<ThreadBasicInformation>() as u32;
-    let status = NtQueryInformationThread(thread, 0, (&raw mut info).cast(), len, std::ptr::null_mut());
-    if status < 0 {
-        return 0;
-    }
-    info.teb
 }
 
 /// Brings `targets` up to date with the process's threads, and picks the ones to sample until
@@ -729,7 +584,7 @@ fn start_on_current_thread(mode: u8, first_phase: String) {
     let window = Duration::from_millis(WINDOW_MS.load(Ordering::Relaxed));
     // SAFETY: no preconditions.
     let main = unsafe { GetCurrentThreadId() };
-    std::thread::spawn(move || {
+    let spawned = crate::unload::spawn("swqols profiler", move || {
         let samples = sample(main, window);
         let ended = Instant::now();
         // taking the list also stops the open hook recording (our own writes below included)
@@ -741,6 +596,10 @@ fn start_on_current_thread(mode: u8, first_phase: String) {
         RUNNING.store(false, Ordering::Release);
         *REPORT.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
     });
+    if spawned.is_err() {
+        // no thread to be had, so no profile
+        RUNNING.store(false, Ordering::Release);
+    }
 }
 
 fn world_load_running() -> bool {
@@ -830,8 +689,8 @@ pub(crate) unsafe fn on_fopen(name: *const c_char, opened: bool, micros: u64, an
 }
 
 pub struct ProfilerTweak {
-    _init: GenericDetour<EditorInitFn>,
-    transition: GenericDetour<TransitionUpdateFn>,
+    _init: crate::mem::Hook<EditorInitFn>,
+    transition: crate::mem::Hook<TransitionUpdateFn>,
     window_ms: i32,
 }
 

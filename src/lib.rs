@@ -13,7 +13,11 @@ pub mod overlay;
 #[path = "../private/mod.rs"]
 mod private;
 #[allow(clippy::module_name_repetitions)]
+pub mod stack;
+#[cfg(feature = "suspend-on-patch")]
+pub mod suspend;
 pub mod tweaks;
+pub mod unload;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -22,7 +26,7 @@ use figment::Figment;
 use hooks::opengl3::ImguiOpenGl3Hooks;
 use hudhook::imgui::TreeNodeFlags;
 use hudhook::tracing::{error, trace};
-use hudhook::{eject, hooks, imgui, windows, Hudhook, ImguiRenderLoop, MessageFilter, RenderContext};
+use hudhook::{hooks, imgui, windows, Hudhook, ImguiRenderLoop, MessageFilter, RenderContext};
 use i18n::{mark, tr, tr1};
 use imgui::{Condition, Io, Key, StyleColor, StyleVar, Ui};
 use itertools::Itertools;
@@ -96,7 +100,8 @@ pub unsafe extern "system" fn DllMain(
                 .apply()
             {
                 error!("Couldn't apply hooks: {e:?}");
-                eject();
+                // this thread is still in the DLL: see `eject_and_exit_thread`
+                unload::eject_and_exit_thread();
             }
         });
     }
@@ -202,6 +207,8 @@ impl MainHud {
             errors: HashMap::new(),
         };
 
+        // every detour the tweaks and the config switch on goes in together
+        let batch = mem::batch();
         match ProcessInfo::new(Some("stormworks64.exe")) {
             Ok(process) => {
                 this.add_tweak::<EditorCameraSpeedTweak>(&process.region);
@@ -242,6 +249,7 @@ impl MainHud {
         if let Err(e) = this.load_config() {
             this.errors.entry("Config".to_owned()).or_default().push(e);
         }
+        drop(batch);
 
         if let Err(e) = i18n::write_template() {
             this.errors.entry("Language".to_owned()).or_default().push(e);
@@ -480,12 +488,15 @@ impl MainHud {
 
         let map = std::mem::take(&mut self.tweaks);
 
+        // every detour comes out together, before the eject below
+        let batch = mem::batch();
         for (mut tw, _) in map {
             if let Err(e) = tw.uninit() {
                 self.errors.entry(tw.title().to_owned()).or_default().push(e);
                 ok = false;
             }
         }
+        drop(batch);
 
         if ok {
             crash_notes::ejected();
@@ -501,7 +512,9 @@ impl MainHud {
 /// whole game frame). Freeing the DLL then makes it return into unmapped memory and crash.
 ///
 /// So: disable every `MinHook` hook first so nothing new enters the DLL, give in-flight calls
-/// time to return, and only then let hudhook tear down and free the DLL.
+/// time to return, wait for our own threads and long-running hooks, check that no thread has
+/// a frame in the DLL any more (see [`unload`]), and only then let hudhook tear down and free
+/// the DLL.
 fn eject_safely() {
     // MH_ALL_HOOKS. Disabling an already disabled hook is fine, so hudhook's own unapply later
     // is still OK.
@@ -512,7 +525,12 @@ fn eject_safely() {
     std::thread::spawn(|| {
         // A frame takes well under this; it also covers a hitch while the game is busy.
         std::thread::sleep(std::time::Duration::from_secs(1));
-        eject();
+        // e.g. a file picker left open, or a world load running through `load_save`'s hook
+        unload::wait_until_idle();
+        // every other hook: wait for whichever thread is still in one (or in our window
+        // procedure) to leave
+        unload::wait_until_outside();
+        unload::eject_and_exit_thread();
     });
 }
 
@@ -689,6 +707,7 @@ impl ImguiRenderLoop for MainHud {
             .size_constraints([0.0, 0.0], [-1.0, ui.io().display_size[1] * 0.8])
             .build(|| {
                 if ui.button(tr("Reset to Default")) {
+                    let _batch = mem::batch();
                     for (tw, _) in &mut self.tweaks {
                         if let Err(e) = tw.reset_to_default() {
                             self.errors.entry(tw.title().to_owned()).or_default().push(e);
@@ -698,6 +717,7 @@ impl ImguiRenderLoop for MainHud {
                 }
                 ui.same_line();
                 if ui.button(tr("Reset to Vanilla")) {
+                    let _batch = mem::batch();
                     for (tw, _) in &mut self.tweaks {
                         if let Err(e) = tw.reset_to_vanilla() {
                             self.errors.entry(tw.title().to_owned()).or_default().push(e);
@@ -707,6 +727,7 @@ impl ImguiRenderLoop for MainHud {
                 }
 
                 if ui.button(tr("Load Config")) {
+                    let _batch = mem::batch();
                     if let Err(e) = self.load_config() {
                         self.errors.entry("Config".to_owned()).or_default().push(e);
                         self.show = true;

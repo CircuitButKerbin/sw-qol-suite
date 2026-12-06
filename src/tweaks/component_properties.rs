@@ -22,9 +22,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use hudhook::imgui::{Condition, Drag, StyleColor, TreeNodeFlags, Ui, WindowHoveredFlags};
+use hudhook::imgui::{Condition, Drag, MouseButton, SliderFlags, StyleColor, TreeNodeFlags, Ui, WindowHoveredFlags};
 use crate::internals::aob;
-use retour::GenericDetour;
 
 use super::editor_overlay::current_editor;
 use super::{Defaults, Tweak, TweakConfig, OVERLAY_WANTS_INPUT, EditSection};
@@ -84,6 +83,70 @@ struct State {
     seen: HashSet<usize>,
     /// component the panel was built for when we last looked
     panel_comp: usize,
+    /// component our window was last drawn for
+    shown_comp: usize,
+    /// the slider being typed into, if any
+    entry: Option<Entry>,
+}
+
+/// A slider turned into a text field (Ctrl+click or double-click). `ImGui` has this built in,
+/// but its field only takes digits, signs, `.` and `e`, so `inf` can't be typed there.
+struct Entry {
+    /// (widget, field) of the slider
+    key: (usize, usize),
+    text: String,
+    /// `text` when the entry opened: leaving the field with it unchanged writes nothing
+    initial: String,
+    /// frame the entry was opened in, and the one it was last drawn in
+    opened: i32,
+    drawn: i32,
+    /// the field has had the keyboard
+    focused: bool,
+}
+
+/// Frames an entry waits for the keyboard before it gives up (the focus request takes one or two).
+const ENTRY_FOCUS_FRAMES: i32 = 5;
+
+/// A typed number: what `f32` parses, which includes `inf`, `-inf` and `infinity` in any case.
+/// A decimal comma is taken as a point. NaN is refused.
+fn parse_number(text: &str) -> Option<f32> {
+    text.trim().replace(',', ".").parse::<f32>().ok().filter(|v| !v.is_nan())
+}
+
+/// The text an entry starts with: `shown` to three more decimals than the slider's `printf`
+/// format shows, without trailing zeros (so 34.999996 on a `%.0f` slider starts as `35`).
+fn entry_text(shown: f32, format: &str) -> String {
+    if !shown.is_finite() {
+        return shown.to_string();
+    }
+    let decimals = format
+        .split_once("%.")
+        .and_then(|(_, rest)| rest.chars().next()?.to_digit(10))
+        .map_or(3, |d| d as usize);
+    let text = format!("{shown:.*}", decimals + 3);
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Draws the text field of an open entry where its slider would be. Returns the number to store
+/// if one was accepted (Enter, or leaving the field after changing it; Escape puts the text
+/// back), and whether the entry is over.
+fn number_entry(ui: &Ui, label: &str, entry: &mut Entry) -> (Option<f32>, bool) {
+    let frame = ui.frame_count();
+    if entry.drawn == entry.opened {
+        ui.set_keyboard_focus_here();
+    }
+    entry.drawn = frame;
+    // same visible label as the slider, but its own id: the slider's is still the active item
+    let entered = ui
+        .input_text(format!("{label}##swqols_entry"), &mut entry.text)
+        .enter_returns_true(true)
+        .auto_select_all(true)
+        .build();
+    entry.focused |= ui.is_item_active();
+    let left = ui.is_item_deactivated();
+    let gave_up = !entry.focused && frame.wrapping_sub(entry.opened) > ENTRY_FOCUS_FRAMES;
+    let accepted = entered || (left && entry.text != entry.initial);
+    (accepted.then(|| parse_number(&entry.text)).flatten(), entered || left || gave_up)
 }
 
 impl State {
@@ -200,7 +263,7 @@ extern "system" fn panel_update_hook(panel: usize, a2: usize, a3: usize, a4: usi
 }
 
 pub struct ComponentPropertiesTweak {
-    panel_detour: GenericDetour<PanelUpdateFn>,
+    panel_detour: crate::mem::Hook<PanelUpdateFn>,
 }
 
 impl TweakConfig for ComponentPropertiesTweak {
@@ -271,6 +334,7 @@ impl Tweak for ComponentPropertiesTweak {
         with_state(|st| {
             st.pins.clear();
             st.seen.clear();
+            st.entry = None;
         });
         Ok(())
     }
@@ -290,6 +354,12 @@ impl ComponentPropertiesTweak {
             return false;
         };
         let elements: Vec<usize> = ring.ptrs().filter(|&e| ok(e)).collect();
+        // an entry open for another component's slider must not be written to this one
+        with_state(|st| {
+            if std::mem::replace(&mut st.shown_comp, selected) != selected {
+                st.entry = None;
+            }
+        });
 
         let title = component_title(selected, &comp_class);
         let size = ui.io().display_size;
@@ -561,13 +631,35 @@ impl ComponentPropertiesTweak {
         let mut shown = raw / scale;
         let out_of_range = shown < min - 1e-4 || shown > max + 1e-4;
         let warn_colour = out_of_range.then(|| ui.push_style_color(StyleColor::Text, [1.0, 0.6, 0.1, 1.0]));
-        let mut drag = Drag::new(label)
-            .speed(if step > 0.0 { step * 0.25 } else { (max - min).abs() / 400.0 })
-            .display_format(format);
-        if !unlimited {
-            drag = drag.range(min, max);
-        }
-        if drag.build(ui, &mut shown) {
+        let frame = ui.frame_count();
+        let key = (el, value);
+        // an entry is only this slider's if it was drawn last frame: widget addresses get reused
+        let entry = with_state(|st| st.entry.take_if(|e| e.key == key)).filter(|e| frame.wrapping_sub(e.drawn) <= 1);
+        let changed = if let Some(mut entry) = entry {
+            let (typed, over) = number_entry(ui, label, &mut entry);
+            if !over {
+                with_state(|st| st.entry = Some(entry));
+            }
+            typed.map(|v| shown = v).is_some()
+        } else {
+            // NO_INPUT: typing goes through our entry instead of ImGui's (see `Entry`)
+            let mut drag = Drag::new(label)
+                .speed(if step > 0.0 { step * 0.25 } else { (max - min).abs() / 400.0 })
+                .display_format(format)
+                .flags(SliderFlags::NO_INPUT);
+            if !unlimited {
+                drag = drag.range(min, max);
+            }
+            let changed = drag.build(ui, &mut shown);
+            let ctrl_click = ui.is_mouse_clicked(MouseButton::Left) && ui.io().key_ctrl;
+            if ui.is_item_hovered() && (ctrl_click || ui.is_mouse_double_clicked(MouseButton::Left)) {
+                let text = entry_text(shown, format);
+                let entry = Entry { key, initial: text.clone(), text, opened: frame, drawn: frame, focused: false };
+                with_state(|st| st.entry = Some(entry));
+            }
+            changed
+        };
+        if changed {
             if !unlimited {
                 shown = shown.clamp(min.min(max), max.max(min));
             }
@@ -575,8 +667,13 @@ impl ComponentPropertiesTweak {
         }
         drop(warn_colour);
         if ui.is_item_hovered() {
+            let typing = if unlimited {
+                tr("Ctrl+click or double-click to type a value. inf and -inf are accepted.")
+            } else {
+                tr("Ctrl+click or double-click to type a value.")
+            };
             ui.tooltip_text(format!(
-                "{}\n{what}",
+                "{}\n{what}\n{typing}",
                 trf("game range {} .. {}, step {}\nstored value {} (display x {})", &[&min, &max, &step, &raw, &scale])
             ));
         }

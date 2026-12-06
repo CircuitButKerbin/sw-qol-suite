@@ -6,6 +6,7 @@
 
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hudhook::windows::Win32::System::Memory::{
     VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
@@ -125,6 +126,171 @@ pub unsafe fn vfunc<F: Function>(obj: usize, offset: usize) -> F {
     F::from_ptr(rd::<usize>(rd::<usize>(obj) + offset) as *const ())
 }
 
+/// A detour, as [`Hook`] and the lists below hold it.
+trait Kept: Send + Sync {
+    /// Address of the detoured function.
+    #[cfg(feature = "suspend-on-patch")]
+    fn target(&self) -> usize;
+
+    /// # Safety
+    /// As for [`Hook::enable`] and [`Hook::disable`].
+    unsafe fn toggle(&self, on: bool) -> retour::Result<()>;
+}
+
+struct Detoured<F: Function> {
+    detour: GenericDetour<F>,
+    #[cfg(feature = "suspend-on-patch")]
+    target: usize,
+}
+
+impl<F: Function> Kept for Detoured<F>
+where
+    GenericDetour<F>: Send + Sync,
+{
+    #[cfg(feature = "suspend-on-patch")]
+    fn target(&self) -> usize {
+        self.target
+    }
+
+    unsafe fn toggle(&self, on: bool) -> retour::Result<()> {
+        if on {
+            self.detour.enable()
+        } else {
+            self.detour.disable()
+        }
+    }
+}
+
+/// Keeps every detour's trampoline allocated for good (see [`Hook`]).
+static KEPT: Mutex<Vec<Arc<dyn Kept>>> = Mutex::new(Vec::new());
+
+/// A detour and whether it is to be switched on.
+#[cfg(feature = "suspend-on-patch")]
+type Toggle = (Arc<dyn Kept>, bool);
+
+/// Toggles collected by the running [`batch`], in order; `None` when there is none.
+#[cfg(feature = "suspend-on-patch")]
+static QUEUE: Mutex<Option<Vec<Toggle>>> = Mutex::new(None);
+
+/// Bytes from a detoured function's entry that a toggle may rewrite (a jump and its padding;
+/// more than it ever is, which only costs a retry).
+#[cfg(feature = "suspend-on-patch")]
+const PATCH_SPAN: usize = 32;
+
+/// Applies `toggles` in order, with the game's other threads stopped for all of them at once.
+#[cfg(feature = "suspend-on-patch")]
+fn apply_stopped(toggles: &[Toggle]) -> retour::Result<()> {
+    if toggles.is_empty() {
+        return Ok(());
+    }
+    let ranges: Vec<(usize, usize)> =
+        toggles.iter().map(|(hook, _)| (hook.target(), hook.target().saturating_add(PATCH_SPAN))).collect();
+    crate::suspend::with_others_stopped(&ranges, || {
+        let mut result = Ok(());
+        for (hook, on) in toggles {
+            // SAFETY: every other thread is stopped, and none is in the bytes to be rewritten.
+            let this = unsafe { hook.toggle(*on) };
+            if result.is_ok() {
+                result = this;
+            }
+        }
+        result
+    })
+}
+
+/// Switches `hook` on or off: straight away, or when the running [`batch`] ends.
+fn toggle(hook: &Arc<dyn Kept>, on: bool) -> retour::Result<()> {
+    #[cfg(feature = "suspend-on-patch")]
+    {
+        if let Some(queue) = QUEUE.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            queue.push((hook.clone(), on));
+            return Ok(());
+        }
+        apply_stopped(&[(hook.clone(), on)])
+    }
+    #[cfg(not(feature = "suspend-on-patch"))]
+    // SAFETY: the caller of `Hook::enable`/`disable` accepted the unsynchronised rewrite.
+    unsafe {
+        hook.toggle(on)
+    }
+}
+
+/// Ends a [`batch`] when dropped.
+#[must_use = "the batch ends when this is dropped"]
+pub struct Batch {
+    /// this is the outermost batch, which applies the toggles
+    #[cfg(feature = "suspend-on-patch")]
+    outermost: bool,
+}
+
+/// Starts a batch of detour toggles (injection, eject, "reset everything"): with the
+/// `suspend-on-patch` feature the toggles made until the returned guard is dropped are applied
+/// together then, so the game's threads are stopped once for all of them and not once each.
+/// Until then a toggled [`Hook`] is still in its old state. Without the feature this does
+/// nothing.
+pub fn batch() -> Batch {
+    #[cfg(feature = "suspend-on-patch")]
+    {
+        let mut queue = QUEUE.lock().unwrap_or_else(PoisonError::into_inner);
+        let outermost = queue.is_none();
+        if outermost {
+            *queue = Some(Vec::new());
+        }
+        Batch { outermost }
+    }
+    #[cfg(not(feature = "suspend-on-patch"))]
+    Batch {}
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        #[cfg(feature = "suspend-on-patch")]
+        if self.outermost {
+            let toggles = QUEUE.lock().unwrap_or_else(PoisonError::into_inner).take().unwrap_or_default();
+            if let Err(e) = apply_stopped(&toggles) {
+                hudhook::tracing::error!("couldn't toggle a detour: {e}");
+            }
+        }
+    }
+}
+
+/// A detour made by [`FnSlot::detour`] / [`FnSlot::hook`]. Dropping it disables it.
+///
+/// Unlike a bare `GenericDetour`, dropping it does not free the trampoline (the copy of the
+/// function's first instructions that "the original" is called through). A thread of the game
+/// can be inside the hook, about to call the original, at the moment the detour is removed;
+/// with the trampoline freed it would jump into freed memory. That matters most on eject,
+/// when every detour goes at once while the game's other threads keep running. Trampolines
+/// live outside the DLL and are a few dozen bytes each, so they are simply never freed.
+///
+/// With the `suspend-on-patch` feature the game's other threads are stopped while the
+/// function's first bytes are rewritten (see [`crate::suspend`]), and inside a [`batch`] the
+/// rewrite happens when the batch ends.
+pub struct Hook<F: Function>(Arc<dyn Kept>, PhantomData<F>);
+
+impl<F: Function> Hook<F> {
+    /// # Safety
+    /// The hook starts running on the game's threads. Without the `suspend-on-patch` feature
+    /// the function's first bytes are rewritten without stopping those threads.
+    pub unsafe fn enable(&self) -> retour::Result<()> {
+        toggle(&self.0, true)
+    }
+
+    /// # Safety
+    /// Without the `suspend-on-patch` feature the function's first bytes are rewritten without
+    /// stopping the game's threads.
+    pub unsafe fn disable(&self) -> retour::Result<()> {
+        toggle(&self.0, false)
+    }
+}
+
+impl<F: Function> Drop for Hook<F> {
+    fn drop(&mut self) {
+        // nothing to be done about a failure here
+        let _ = toggle(&self.0, false);
+    }
+}
+
 /// A game function found at runtime: either one we call directly, or the trampoline of one we
 /// detoured (i.e. "the original").
 ///
@@ -185,14 +351,20 @@ impl<F: Function> FnSlot<F> {
     }
 
     /// Detours the function at `addr` to `hook` and stores the trampoline (the way to call the
-    /// original) in this slot. The detour is returned disabled; dropping it removes it.
+    /// original) in this slot. The detour is returned disabled; dropping it disables it.
     ///
     /// # Safety
     /// `addr` must be the entry of a function with `F`'s signature and calling convention.
-    pub unsafe fn detour(&self, addr: usize, hook: F) -> anyhow::Result<GenericDetour<F>> {
+    pub unsafe fn detour(&self, addr: usize, hook: F) -> anyhow::Result<Hook<F>> {
         let detour = GenericDetour::new(F::from_ptr(addr as *const ()), hook)?;
         self.set(std::ptr::from_ref::<()>(detour.trampoline()) as usize);
-        Ok(detour)
+        let kept: Arc<dyn Kept> = Arc::new(Detoured {
+            detour,
+            #[cfg(feature = "suspend-on-patch")]
+            target: addr,
+        });
+        KEPT.lock().unwrap_or_else(PoisonError::into_inner).push(kept.clone());
+        Ok(Hook(kept, PhantomData))
     }
 
     /// [`detour`](Self::detour), enabled straight away.
@@ -200,7 +372,7 @@ impl<F: Function> FnSlot<F> {
     /// # Safety
     /// As for [`detour`](Self::detour); also, `hook` starts running on the game's threads
     /// immediately.
-    pub unsafe fn hook(&self, addr: usize, hook: F) -> anyhow::Result<GenericDetour<F>> {
+    pub unsafe fn hook(&self, addr: usize, hook: F) -> anyhow::Result<Hook<F>> {
         let detour = self.detour(addr, hook)?;
         detour.enable()?;
         Ok(detour)
