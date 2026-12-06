@@ -1549,6 +1549,8 @@ impl PaintCopyTweak {
         });
         let clip = self.clip.clone();
         let mut open = true;
+        // a collapsed window doesn't run the closure: keep clicks on its title bar from the game
+        SIGN_PAINT_WANTS_INPUT.store(ui.io().want_capture_mouse, Ordering::Release);
         ui.window(format!("{}###Sign Paint", tr("Sign Paint")))
             .opened(&mut open)
             .always_auto_resize(true)

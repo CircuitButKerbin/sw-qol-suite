@@ -197,6 +197,49 @@ pub const EDITOR_DESTRUCTOR: Aob = Aob {
     ],
 };
 
+#[rustfmt::skip]
+pub const EDITOR_UNLOAD: Aob = Aob {
+    finds: "entry of `c_game_state_vehicle_editor`'s unload (`FUN_1407d2fe0`, vtable slot 2), which frees the editor's UI and resources",
+    version: version::V1_15_27,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x10,             // MOV  [RSP+0x10],RBX
+        0x48, 0x89, 0x6c, 0x24, 0x18,             // MOV  [RSP+0x18],RBP
+        0x56, 0x57, 0x41, 0x56,                   // PUSH RSI,RDI,R14
+        0x48, 0x83, 0xec, _,                      // SUB  RSP,<frame size>
+        0x48, 0x8b, 0xd9,                         // MOV  RBX,RCX        (this)
+        0x48, 0x81, 0xc1, _, _, _, _,             // ADD  RCX,0x3f8      (UI container)
+        0xe8, _, _, _, _,                         // CALL FUN_1401e4070  (destroy every UI element)
+        0x48, 0x8d, 0x93, _, _, _, _,             // LEA  RDX,[RBX+0xa18]
+        0x48, 0x8b, 0x4b, 0x08,                   // MOV  RCX,[RBX+0x8]  (resource manager)
+        0xe8, _, _, _, _,                         // CALL FUN_1402104f0  (release resource)
+        0x48, 0x8d, 0x93, _, _, _, _,             // LEA  RDX,[RBX+0xa20]
+        0x48, 0x8b, 0x4b, 0x08,                   // MOV  RCX,[RBX+0x8]
+        0xe8, _, _, _, _                          // CALL FUN_1402104f0
+    ],
+};
+
+#[rustfmt::skip]
+pub const EDITOR_EXIT: Aob = Aob {
+    finds: "entry of `c_game_state_vehicle_editor`'s exit (`FUN_1407d4000`, vtable slot 4), called when the game switches away from the editor",
+    version: version::V1_15_27,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, _,                // MOV  [RSP+0x10],RBX
+        0x48, 0x89, 0x74, 0x24, _,                // MOV  [RSP+0x18],RSI
+        0x57,                                     // PUSH RDI
+        0x48, 0x83, 0xec, _,                      // SUB  RSP,<frame size>
+        0x48, 0x8b, 0xf9,                         // MOV  RDI,RCX        (this)
+        0x48, 0x81, 0xc1, _, _, _, _,             // ADD  RCX,0x2ac0
+        0xe8, _, _, _, _,                         // CALL FUN_14089def0
+        0x33, 0xf6,                               // XOR  ESI,ESI
+        0x48, 0x8d, 0x8f, _, _, _, _,             // LEA  RCX,[RDI+0x370]
+        0x89, 0xb7, _, _, _, _,                   // MOV  [RDI+0x2ad8],ESI
+        0x89, 0x71, 0x18,                         // MOV  [RCX+0x18],ESI
+        0xe8, _, _, _, _,                         // CALL FUN_14089e4b0
+        0x39, 0xb7, _, _, _, _,                   // CMP  [RDI+0x1800],ESI
+        0x74, _                                   // JZ
+    ],
+};
+
 // ---------------------------------------------------------------------------------------
 // editor_paint
 
