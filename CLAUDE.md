@@ -21,8 +21,9 @@ overlay elsewhere (e.g. in the world) builds its own `overlay::Camera` and `Pain
 `private/` holds tweaks that aren't released. It is a **separate git repository**, listed in
 `.gitignore`, and may be missing (public clones, CI). `build.rs` sets the `swqols_private` cfg when
 `private/mod.rs` exists; `lib.rs` then includes it as `crate::private` and calls
-`private::register`, and the version gets `.private` on the end. Reverse engineering notes live inside of 
-` private/docs/`.
+`private::register`, and the version gets `.private` on the end. Reverse-engineering notes are not
+in this repository: they live in the shared `~/git/stormworks-internals` (see "Game internals"
+below); `private/docs/` is only a stub pointing there.
 
 - Nothing outside `private/` may name a private tweak, its settings or its strings: the public
   code must build and read the same without the folder. Check both (`clippy` with and without
@@ -161,3 +162,12 @@ The game runs under Proton, so the DLL must load under Wine. After changing modu
 dependencies, check `llvm-objdump -p swqols.dll | grep 'DLL Name'` shows no `vertdll.dll` (see the
 `#[link(name = "synchronization")]` note in `src/lib.rs`): a DLL that fails to load injects with
 no visible effect and no error.
+
+## Game internals (shared notes)
+
+What is known about the game (structures, functions, events, timings) is written up in
+`~/git/stormworks-internals`, shared with the coral-loader project: read it before reverse
+engineering something, and write new findings there (one note per topic, with the build and a
+confidence mark), not under `src/` or `private/`. Its index:
+
+@~/git/stormworks-internals/INDEX.md
