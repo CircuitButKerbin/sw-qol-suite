@@ -1,6 +1,7 @@
 use std::{arch::naked_asm, sync::atomic::Ordering};
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{mark, tr, tr1, trf};
+use crate::keybinds::{self, Chord, Keybind};
 use atomic_float::AtomicF32;
 use memory_rs::{
     internal::injections::{Inject, Injection},
@@ -22,6 +23,13 @@ const VANILLA_WHEEL_MULTIPLIER: f32 = 1.0;
 const DEFAULT_WHEEL_MULTIPLIER: f32 = 1.1;
 
 static SPEED: AtomicF32 = AtomicF32::new(1.0);
+
+/// Held to apply the "Camera Shift Multiplier".
+static SHIFT_SPEED: Keybind =
+    Keybind::hold("camera_shift_speed", mark("Editor Camera"), mark("Shift Multiplier (hold)"), Chord::NONE.shift());
+/// Held to apply the "Camera Ctrl Multiplier".
+static CTRL_SPEED: Keybind =
+    Keybind::hold("camera_ctrl_speed", mark("Editor Camera"), mark("Ctrl Multiplier (hold)"), Chord::NONE.ctrl());
 
 pub struct EditorCameraSpeedTweak {
     base_speed: f32,
@@ -62,6 +70,7 @@ impl Tweak for EditorCameraSpeedTweak {
             )?;
 
         speed_inject.inject();
+        keybinds::register(&[&SHIFT_SPEED, &CTRL_SPEED]);
 
         Ok(Self {
             base_speed: DEFAULT_BASE_SPEED,
@@ -93,7 +102,11 @@ impl Tweak for EditorCameraSpeedTweak {
             &mut self.shift_multiplier,
         );
         if ui.is_item_hovered() {
-            ui.tooltip_text(trf("(default: {}, vanilla: {})", &[&DEFAULT_SHIFT_MULTIPLIER, &VANILLA_SHIFT_MULTIPLIER]));
+            ui.tooltip_text(format!(
+                "{}\n{}",
+                tr1("Applies while {} is held.", SHIFT_SPEED.display()),
+                trf("(default: {}, vanilla: {})", &[&DEFAULT_SHIFT_MULTIPLIER, &VANILLA_SHIFT_MULTIPLIER]),
+            ));
         }
 
         ui.set_next_item_width(100.0);
@@ -104,7 +117,11 @@ impl Tweak for EditorCameraSpeedTweak {
             &mut self.control_multiplier,
         );
         if ui.is_item_hovered() {
-            ui.tooltip_text(trf("(default: {}, vanilla: {})", &[&DEFAULT_CONTROL_MULTIPLIER, &VANILLA_CONTROL_MULTIPLIER]));
+            ui.tooltip_text(format!(
+                "{}\n{}",
+                tr1("Applies while {} is held.", CTRL_SPEED.display()),
+                trf("(default: {}, vanilla: {})", &[&DEFAULT_CONTROL_MULTIPLIER, &VANILLA_CONTROL_MULTIPLIER]),
+            ));
         }
 
         // ui.set_next_item_width(100.0);
@@ -119,22 +136,18 @@ impl Tweak for EditorCameraSpeedTweak {
         Ok(())
     }
 
-    fn constant_render(&mut self, ui: &hudhook::imgui::Ui) -> anyhow::Result<()> {
+    fn constant_render(&mut self, _ui: &hudhook::imgui::Ui) -> anyhow::Result<()> {
         // if ui.io().mouse_wheel != 0.0 {
         //     self.current_wheel_multiplier *= self.wheel_multiplier.powf(ui.io().mouse_wheel);
         // }
 
         self.current_speed = self.base_speed * self.current_wheel_multiplier;
 
-        if ui.is_key_down(hudhook::imgui::Key::LeftShift)
-            || ui.is_key_down(hudhook::imgui::Key::RightShift)
-        {
+        if SHIFT_SPEED.held() {
             self.current_speed *= self.shift_multiplier;
         }
 
-        if ui.is_key_down(hudhook::imgui::Key::LeftCtrl)
-            || ui.is_key_down(hudhook::imgui::Key::RightCtrl)
-        {
+        if CTRL_SPEED.held() {
             self.current_speed *= self.control_multiplier;
         }
 

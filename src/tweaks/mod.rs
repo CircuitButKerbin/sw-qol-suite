@@ -57,6 +57,10 @@ pub static OVERLAY_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomi
 /// clear the other's).
 pub static SIGN_PAINT_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Preference: show the game's percentage sliders (grip `100%`) as the decimal they store
+/// (`1.00`). Set by `lib.rs` every frame from the preferences.
+pub static PERCENT_AS_DECIMAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Set while a swQolSuite modal (e.g. a disclaimer) is open: all input goes to it, not the game.
 pub static MODAL_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

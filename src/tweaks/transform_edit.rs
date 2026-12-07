@@ -6,7 +6,8 @@ use std::{
     },
 };
 
-use crate::i18n::tr;
+use crate::i18n::{mark, tr, trf};
+use crate::keybinds::{self, Chord, Keybind};
 use hudhook::imgui::Key;
 use memory_rs::{
     internal::injections::{Inject, Injection},
@@ -36,7 +37,33 @@ static SET_PLACEMENT_MIRROR_FN: FnSlot<SetPlacementMirrorFn> = FnSlot::new();
 /// The editor's placement transform, once the game has updated it (null until then, and again
 /// after the editor is destroyed). Set by the game thread, used by the render callback.
 static TRANSFORM: AtomicPtr<Transform> = AtomicPtr::new(std::ptr::null_mut());
-static SHIFT_HELD: AtomicBool = AtomicBool::new(false);
+
+const KEY_GROUP: &str = mark("Placement Transform");
+
+/// Add 1 to a cell of the placement matrix (subtract with [`DECREMENT`] held), in matrix order.
+static CELL_KEYS: [Keybind; 9] = [
+    Keybind::press("transform_cell_1_1", KEY_GROUP, mark("Matrix Row 1, Column 1"), Chord::key(Key::Keypad7)),
+    Keybind::press("transform_cell_1_2", KEY_GROUP, mark("Matrix Row 1, Column 2"), Chord::key(Key::Keypad8)),
+    Keybind::press("transform_cell_1_3", KEY_GROUP, mark("Matrix Row 1, Column 3"), Chord::key(Key::Keypad9)),
+    Keybind::press("transform_cell_2_1", KEY_GROUP, mark("Matrix Row 2, Column 1"), Chord::key(Key::Keypad4)),
+    Keybind::press("transform_cell_2_2", KEY_GROUP, mark("Matrix Row 2, Column 2"), Chord::key(Key::Keypad5)),
+    Keybind::press("transform_cell_2_3", KEY_GROUP, mark("Matrix Row 2, Column 3"), Chord::key(Key::Keypad6)),
+    Keybind::press("transform_cell_3_1", KEY_GROUP, mark("Matrix Row 3, Column 1"), Chord::key(Key::Keypad1)),
+    Keybind::press("transform_cell_3_2", KEY_GROUP, mark("Matrix Row 3, Column 2"), Chord::key(Key::Keypad2)),
+    Keybind::press("transform_cell_3_3", KEY_GROUP, mark("Matrix Row 3, Column 3"), Chord::key(Key::Keypad3)),
+];
+static RESET_MATRIX: Keybind = Keybind::press("transform_reset", KEY_GROUP, mark("Reset Matrix"), Chord::key(Key::Keypad0));
+/// Held with a [`CELL_KEYS`] key to subtract instead of add.
+static DECREMENT: Keybind = Keybind::hold("transform_decrement", KEY_GROUP, mark("Decrement Modifer"), Chord::NONE.alt());
+/// Held during the game's Ctrl+Click eyedrop to also copy the component's transform. Read from
+/// `hook_ctrl_click`, on the game's thread.
+static COPY_TRANSFORM: Keybind =
+    Keybind::hold("transform_eyedrop_copy", KEY_GROUP, mark("Eyedrop Transform Modifer"), Chord::NONE.shift());
+/// Held with one of the game's mirror keys to mirror along the world axis. Read from
+/// `hook_mirror_key`, on the game's thread. The game only compares the mirror key itself, so
+/// the handler runs with modifiers held too.
+static MIRROR_GLOBALLY: Keybind =
+    Keybind::hold("transform_mirror_globally", KEY_GROUP, mark("Global Mirror Modifer"), Chord::NONE.shift());
 static FORCE_UPDATE_NEXT_TICK: AtomicBool = AtomicBool::new(false);
 static DISABLE_NEXT_TICK: AtomicBool = AtomicBool::new(false);
 
@@ -192,7 +219,7 @@ impl Tweak for TransformEditTweak {
         builder
             .toggle("Placement Transform Editing", EDIT_TRANSFORM_DEFAULTS)
             .section(EditSection::Transform)
-            .tooltip("If enabled, allows editing the placement transform.\nA grid of numbers allow you to edit the 3x3 rotation matrix of the component being placed (same as in xml).\nYou can also increment (or hold Alt to decrement) using Numpad 1-9 (make sure NumLock is on).\nNumpad 0 resets the matrix.\n(You may have to rotate a component in-editor once before it works)")
+            .tooltip("If enabled, allows editing the placement transform.\nA grid of numbers allow you to edit the 3x3 rotation matrix of the component being placed (same as in xml).\nYou can also increment (or hold Alt to decrement) using Numpad 1-9 (make sure NumLock is on).\nNumpad 0 resets the matrix. These keys can be changed in Keybinds.\n(You may have to rotate a component in-editor once before it works)")
             .config_key("placement_transform_editing")
             .detour(update_quaternion_detour, false)
             .on_value_changed(|enabled| {
@@ -207,7 +234,7 @@ impl Tweak for TransformEditTweak {
         builder
             .toggle("Shift Copies Transform", SHIFT_COPY_TRANSFORM_DEFAULTS)
             .section(EditSection::Transform)
-            .tooltip("If enabled, holding Shift while using Ctrl+Click to eyedrop component will copy the component's transform.\nRequires Placement Transform Editing to be enabled.")
+            .tooltip("If enabled, holding Shift while using Ctrl+Click to eyedrop component will copy the component's transform.\nShift can be changed in Keybinds.\nRequires Placement Transform Editing to be enabled.")
             .config_key("shift_copies_transform")
             .injection(hook_ctrl_click_injection, false)
             .disabled_when(|| !PLACEMENT_EDITING_ENABLED.load(Ordering::Acquire))
@@ -245,7 +272,7 @@ impl Tweak for TransformEditTweak {
                     let mut toggle = builder
                         .toggle("Shift Mirrors Globally", WORLD_MIRROR_KEYS_DEFAULTS)
                         .section(EditSection::Transform)
-                        .tooltip("Holding while using mirror keys mirrors the transform globally.\nRequires Placement Transform Editing to be enabled.")
+                        .tooltip("Holding Shift while using mirror keys mirrors the transform globally.\nShift can be changed in Keybinds.\nRequires Placement Transform Editing to be enabled.")
                         .config_key("shift_mirror_keys_flip_world_axes")
                         .disabled_when(|| !PLACEMENT_EDITING_ENABLED.load(Ordering::Acquire));
                     for injection in injections {
@@ -260,6 +287,10 @@ impl Tweak for TransformEditTweak {
         // shared with the connection overlay; see editor_destructor.rs. Last, so a failure
         // above can't leave a user that's never released.
         super::editor_destructor::acquire(builder.region)?;
+
+        let mut binds: Vec<&'static Keybind> = CELL_KEYS.iter().collect();
+        binds.extend([&RESET_MATRIX, &DECREMENT, &COPY_TRANSFORM, &MIRROR_GLOBALLY]);
+        keybinds::register(&binds);
 
         Ok(Self {
             disable_quaternion_slerp: false,
@@ -279,7 +310,10 @@ impl Tweak for TransformEditTweak {
         if tool == super::EditorTool::PlacementTransform {
             ui.text(tr("Placement Transform"));
             if ui.is_item_hovered() {
-                ui.tooltip_text(tr("These numbers represent the rotation matrix of the component being placed (same as in XML).\nYou can also increment (or hold Alt to decrement) using the Numpad (make sure NumLock is on).\nNumpad 0 resets the matrix."));
+                ui.tooltip_text(trf(
+                    "These numbers represent the rotation matrix of the component being placed (same as in XML).\nEach has a key that increments it (or decrements, with {} held); {} resets the matrix.\nSee Keybinds (Numpad by default: make sure NumLock is on).",
+                    &[&DECREMENT.display(), &RESET_MATRIX.display()],
+                ));
             }
             if transform().is_none() {
                 ui.text_disabled(if PLACEMENT_EDITING_ENABLED.load(Ordering::Acquire) {
@@ -382,27 +416,12 @@ impl Tweak for TransformEditTweak {
             }
         };
 
-        let add = if ui.is_key_down(Key::LeftAlt) { -1 } else { 1 };
+        let add = if DECREMENT.held() { -1 } else { 1 };
 
-        if ui.is_key_pressed(Key::Keypad7) {
-            update(0, add);
-        } else if ui.is_key_pressed(Key::Keypad8) {
-            update(1, add);
-        } else if ui.is_key_pressed(Key::Keypad9) {
-            update(2, add);
-        } else if ui.is_key_pressed(Key::Keypad4) {
-            update(3, add);
-        } else if ui.is_key_pressed(Key::Keypad5) {
-            update(4, add);
-        } else if ui.is_key_pressed(Key::Keypad6) {
-            update(5, add);
-        } else if ui.is_key_pressed(Key::Keypad1) {
-            update(6, add);
-        } else if ui.is_key_pressed(Key::Keypad2) {
-            update(7, add);
-        } else if ui.is_key_pressed(Key::Keypad3) {
-            update(8, add);
-        } else if ui.is_key_pressed(Key::Keypad0) {
+        #[allow(clippy::cast_possible_truncation)] // nine cells
+        if let Some(idx) = CELL_KEYS.iter().position(|key| key.repeated_with(ui, &DECREMENT)) {
+            update(idx as u8, add);
+        } else if RESET_MATRIX.repeated(ui) {
             self.reset_transform();
         }
 
@@ -456,8 +475,6 @@ impl Tweak for TransformEditTweak {
             self.reset_transform();
             TRANSFORM.store(std::ptr::null_mut(), Ordering::Release);
         }
-
-        SHIFT_HELD.store(ui.is_key_down(Key::LeftShift), Ordering::Release);
 
         Ok(())
     }
@@ -516,8 +533,7 @@ unsafe fn mirror_local_axis(editor: usize, axis: usize) {
 /// matrices work). Otherwise the game's own mirror.
 extern "system" fn hook_mirror_key(editor: usize, axis: u32) {
     let axis = axis as usize;
-    // updated every frame in constant_render, like for the Shift+Ctrl+Click eyedrop
-    let shift = SHIFT_HELD.load(Ordering::Acquire);
+    let shift = MIRROR_GLOBALLY.held();
     // SAFETY: the game calls this from its key handler with its live editor.
     unsafe {
         if shift && PLACEMENT_EDITING_ENABLED.load(Ordering::Acquire) && ok(editor) {
@@ -613,12 +629,12 @@ extern "system" fn hook_ctrl_click(component: *mut ComponentBase, editor: *mut G
         let component_type = (*component).flip_type as *mut *mut ();
         SET_PLACING_COMPONENT_FN.get()(editor, *component_type);
 
-        // If shift is held, queue the eyedropped block's transform matrix. It gets
+        // If the bind (Shift) is held, queue the eyedropped block's transform matrix. It gets
         // applied to the placement in constant_render via the exact same path as
         // Placement Transform Editing (which is known to handle non-standard /
         // stretched matrices correctly), instead of poking the transform here where
         // the game's update_quaternion would orthonormalise it back to a unit block.
-        if SHIFT_HELD.load(Ordering::Acquire) {
+        if COPY_TRANSFORM.held() {
             *PENDING_MATRIX.lock().unwrap_or_else(PoisonError::into_inner) = (*component).matrix;
             PENDING_APPLY.store(true, Ordering::Release);
 

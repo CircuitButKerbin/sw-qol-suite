@@ -6,7 +6,7 @@
 //! painted surface (cells in it that aren't a sign are tinted red) with an arrow showing which
 //! way is "up", and a window shows its size and a preview of the paint. R turns the selection
 //! (its "up") a quarter turn clockwise, Ctrl+C copies its paint and Ctrl+V pastes the copied
-//! paint onto it.
+//! paint onto it. Those are the default keys: each is a `Keybind` the user can change.
 //!
 //! The selection has a *mask*: a rectangle of it (origin and size, in pixels; all of it to begin
 //! with) that copy, paste and export work on. A paste puts the clipboard's top-left pixel on the
@@ -64,14 +64,14 @@
 // pixel counts are small
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_possible_wrap, clippy::cast_precision_loss)]
 
-use crate::i18n::{tr, tr1, trf};
+use crate::i18n::{mark, tr, tr1, trf};
+use crate::keybinds::{self, Chord, Keybind};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hudhook::imgui::{Condition, ImColor32, Key, MouseButton, Ui, WindowHoveredFlags};
-use hudhook::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
 use crate::internals::aob;
 
 use super::editor_overlay::{current_editor, editor_camera};
@@ -142,18 +142,24 @@ type BuildGeometryFn = extern "system" fn(usize, usize, usize);
 type UpdateFn = extern "system" fn(usize, usize, usize, usize, usize);
 static UPDATE_FN: FnSlot<UpdateFn> = FnSlot::new();
 
-fn ctrl_shift_held() -> bool {
-    unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0 && GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0 }
-}
+const KEY_GROUP: &str = mark("Sign Paint");
+
+/// Held while clicking a sign in paint mode to select its group. Also read from `update_hook`,
+/// on the game's thread.
+static SELECT: Keybind =
+    Keybind::hold("sign_paint_select", KEY_GROUP, mark("Select Sign (hold and click)"), Chord::NONE.ctrl().shift());
+static COPY: Keybind = Keybind::press("sign_paint_copy", KEY_GROUP, mark("Copy"), Chord::key(Key::C).ctrl());
+static PASTE: Keybind = Keybind::press("sign_paint_paste", KEY_GROUP, mark("Paste"), Chord::key(Key::V).ctrl());
+static ROTATE: Keybind = Keybind::press("sign_paint_rotate", KEY_GROUP, mark("Rotate"), Chord::key(Key::R));
 
 extern "system" fn update_hook(editor: usize, a2: usize, a3: usize, a4: usize, a5: usize) {
     unsafe {
         if ENABLED.load(Ordering::Relaxed)
             && ok(editor)
             && rd::<i32>(editor + editor::off::ED_MODE) == editor::MODE_PAINT
-            && ctrl_shift_held()
+            && SELECT.held()
         {
-            // Ctrl+Shift+Click selects a group; don't let the same click paint.
+            // a click with the bind (Ctrl+Shift) held selects a group; don't let it paint too.
             wr::<u8>(editor + editor::off::ED_PAINT_STROKE, 0);
         }
         let writes = PENDING.lock().map_or_default(|mut p| std::mem::take(&mut *p));
@@ -1098,6 +1104,8 @@ impl Tweak for PaintCopyTweak {
         // SAFETY: the pattern matches the entry of the body mesh rebuild.
         unsafe { REBUILD_BODIES_FN.set(rebuild) };
 
+        keybinds::register(&[&SELECT, &COPY, &PASTE, &ROTATE]);
+
         Ok(Self {
             update_detour,
             editor: 0,
@@ -1142,9 +1150,9 @@ impl Tweak for PaintCopyTweak {
         }
         if ui.is_item_hovered() {
             ui.tooltip_text(
-                tr("In paint mode, Ctrl+Shift+Click a Paintable Sign or Indicator to select an sign.\n\
+                tr1("In paint mode, {}+Click a Paintable Sign or Indicator to select an sign.\n\
                  EXPERIMENTAL: USE WITH CAUTION!.\n\
-                 (default: false, vanilla: false)"),
+                 (default: false, vanilla: false)", SELECT.display()),
             );
         }
         if !enabled {
@@ -1152,7 +1160,7 @@ impl Tweak for PaintCopyTweak {
         }
         match &self.group {
             Some(g) => ui.text(trf("Selected: {} x {} px, {} signs", &[&g.width(), &g.height(), &g.signs()])),
-            None => ui.text_disabled(tr("Ctrl+Shift+Click a sign in paint mode.")),
+            None => ui.text_disabled(tr1("{}+Click a sign in paint mode.", SELECT.display())),
         }
         match &self.clip {
             Some(c) => ui.text(trf("Clipboard: {} x {} px", &[&c.width, &c.height])),
@@ -1183,7 +1191,7 @@ impl Tweak for PaintCopyTweak {
 
         unsafe {
             let io = ui.io();
-            let clicked = ui.is_mouse_clicked(MouseButton::Left) && io.key_ctrl && io.key_shift && !io.want_capture_mouse;
+            let clicked = ui.is_mouse_clicked(MouseButton::Left) && SELECT.held() && !io.want_capture_mouse;
             if clicked {
                 self.refresh(editor);
                 self.select(&editor_camera(editor, io.display_size), io.mouse_pos);
@@ -1217,11 +1225,11 @@ impl Tweak for PaintCopyTweak {
             }
 
             if !io.want_capture_keyboard {
-                if io.key_ctrl && ui.is_key_pressed_no_repeat(Key::C) {
+                if COPY.pressed(ui) {
                     self.copy();
-                } else if io.key_ctrl && ui.is_key_pressed_no_repeat(Key::V) {
+                } else if PASTE.pressed(ui) {
                     self.paste();
-                } else if !io.key_ctrl && ui.is_key_pressed_no_repeat(Key::R) {
+                } else if ROTATE.pressed(ui) {
                     self.rotate();
                 }
             }
@@ -1358,7 +1366,7 @@ impl PaintCopyTweak {
 
     fn copy(&mut self) {
         let Some((g, body)) = self.selection() else {
-            self.status = Some(tr("Select a group to copy (Ctrl+Shift+Click).").to_owned());
+            self.status = Some(tr1("Select a group to copy ({}+Click).", SELECT.display()));
             return;
         };
         let clip = self.masked(g, body);
@@ -1465,7 +1473,7 @@ impl PaintCopyTweak {
                 self.copy();
             }
             if ui.is_item_hovered_with_flags(hudhook::imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
-                ui.tooltip_text(tr("Copy the paint from selection's mask (Ctrl+C)."));
+                ui.tooltip_text(tr1("Copy the paint from selection's mask ({}).", COPY.display()));
             }
         });
         ui.same_line();
@@ -1475,7 +1483,7 @@ impl PaintCopyTweak {
             }
             if ui.is_item_hovered_with_flags(hudhook::imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
                 ui.tooltip_text(
-                    tr("Paint the copied pixels onto the selection's mask (Ctrl+V)"),
+                    tr1("Paint the copied pixels onto the selection's mask ({})", PASTE.display()),
                 );
             }
         });
@@ -1485,7 +1493,7 @@ impl PaintCopyTweak {
                 self.rotate();
             }
             if ui.is_item_hovered_with_flags(hudhook::imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
-                ui.tooltip_text(tr("Rotate the selection by 90 degrees (R)."));
+                ui.tooltip_text(tr1("Rotate the selection by 90 degrees ({}).", ROTATE.display()));
             }
         });
         ui.same_line();
@@ -1574,7 +1582,7 @@ impl PaintCopyTweak {
                         ui.text_disabled(summary);
                         masked_layers(ui, "sel", base, lit.as_deref(), *bw, *bh, &mut self.mask, tr("Whole selection"), None);
                     },
-                    None => ui.text_disabled(tr("No selection (Ctrl+Shift+Click a sign).")),
+                    None => ui.text_disabled(tr1("No selection ({}+Click a sign).", SELECT.display())),
                 }
                 ui.separator();
                 match &clip {
@@ -1586,7 +1594,7 @@ impl PaintCopyTweak {
                         masked_layers(ui, "clip", &c.base, lit, bw, bh, &mut self.clip_mask, tr("Whole clipboard"), zoom);
                         self.paste_controls(ui);
                     },
-                    None => ui.text_disabled(tr("Clipboard empty (Ctrl+C copies the selection).")),
+                    None => ui.text_disabled(tr1("Clipboard empty ({} copies the selection).", COPY.display())),
                 }
                 // keep clicks and keys meant for this window (the masks' fields, the arrow keys)
                 // from the game

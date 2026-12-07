@@ -127,6 +127,25 @@ fn entry_text(shown: f32, format: &str) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
+/// A slider that shows a percentage of a stored fraction (`"%.0f%%"`, display 1..100, scale
+/// 0.01) as the fraction itself: `[min, max, step, scale]` in the stored units, and a format
+/// with two more decimals and no `%`. `None` for any other slider, or with the preference off.
+fn as_decimal(range: [f32; 4], format: &str) -> Option<([f32; 4], String)> {
+    let [min, max, step, scale] = range;
+    // a percentage slider stores a fraction: scale 0.01 (a scale of 1 shows what is stored already)
+    if !super::PERCENT_AS_DECIMAL.load(Ordering::Acquire) || !format.contains("%%") || scale <= 0.0 || scale >= 1.0 || scale.is_nan() {
+        return None;
+    }
+    let decimals = format
+        .split_once("%.")
+        .and_then(|(_, rest)| rest.chars().next()?.to_digit(10))
+        .map_or(0, |d| d as usize);
+    // the scale is a power of ten for every percentage slider, so this is the digits it moves
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let extra = (-scale.abs().log10()).round().clamp(0.0, 6.0) as usize;
+    Some(([min * scale, max * scale, step * scale, 1.0], format!("%.{}f", decimals + extra)))
+}
+
 /// Draws the text field of an open entry where its slider would be. Returns the number to store
 /// if one was accepted (Enter, or leaving the field after changing it; Escape puts the text
 /// back), and whether the entry is over.
@@ -628,6 +647,8 @@ impl ComponentPropertiesTweak {
     /// Float slider over a field stored as `display * scale`. `range` is `[min, max, step, scale]`
     /// in display units; `what` names the widget in the tooltip.
     unsafe fn float_slider(ui: &Ui, el: usize, value: usize, label: &str, range: [f32; 4], format: &str, what: &str) {
+        let decimal = as_decimal(range, format);
+        let (range, format) = decimal.as_ref().map_or((range, format), |(range, format)| (*range, format.as_str()));
         let [min, max, step, scale] = range;
         let scale = if scale == 0.0 || !scale.is_finite() { 1.0 } else { scale };
         let unlimited = UNLIMITED.load(Ordering::Acquire);

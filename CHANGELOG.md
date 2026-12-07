@@ -8,10 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 ## [Unreleased]
 
 ### Added
+- Preference "Show Percentages as Decimals": component property sliders that show a percentage (`100%`) can show the fraction the game stores (`1.00`) instead.
+- Keybinds window (General tab): every key the suite listens for can be changed or unbound. Saved under `[keybinds]` with Save Config.
 - Experimental feature `suspend-on-patch` for improved safety when toggling tweaks.
 - Workbench overlays and the component properties window hide while the vehicle browser, the save menu, a dialog or the inventory is open, and the overlays hide in logic view.
 
 ### Changed
+- The suite's keys no longer fire while typing into one of its text fields, and left and right Ctrl/Shift/Alt are treated the same.
 - Workbench overlays and windows disappear as soon as the editor is left, instead of up to half a second later.
 
 ### Fixed
