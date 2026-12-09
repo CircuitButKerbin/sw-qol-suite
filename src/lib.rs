@@ -17,6 +17,7 @@ mod private;
 pub mod stack;
 #[cfg(feature = "suspend-on-patch")]
 pub mod suspend;
+pub mod swml;
 pub mod tweaks;
 pub mod unload;
 
@@ -67,12 +68,17 @@ const PROFILER: bool = cfg!(swqols_private);
 /// Shows and hides the suite's windows.
 static TOGGLE_MENU: Keybind =
     Keybind::press("toggle_menu", mark("General"), mark("Show/Hide Menu"), Chord::key(imgui::Key::GraveAccent));
-use windows::Win32::Foundation::{BOOL, HINSTANCE, TRUE};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{BOOL, HINSTANCE, HMODULE, TRUE};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+};
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
 #[allow(clippy::missing_safety_doc)]
 #[allow(non_snake_case)]
-/// DLL entry point. Spawns the init thread on attach.
+/// DLL entry point. Spawns the init thread on attach, unless swml loaded the DLL as a mod: then
+/// swml calls `swml::swml_mod_init` next, which starts the suite ([`start_as_swml_mod`]).
 ///
 /// Must return `TRUE`: for `DLL_PROCESS_ATTACH` the loader treats a zero return as failure and
 /// unloads the DLL straight away. It used to return `()`, which left whatever was in `eax`
@@ -87,32 +93,54 @@ pub unsafe extern "system" fn DllMain(
 ) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         trace!("DllMain()");
-        std::thread::spawn(move || {
-            // alloc_console().unwrap();
-
-            println!("Spawned thread");
-
-            std::panic::set_hook(Box::new(|panic_info| {
-                if let Some(str) = panic_info.payload().downcast_ref::<&str>() {
-                    println!("panic occurred: {str:?}");
-                } else {
-                    println!("panic occurred");
-                }
-            }));
-
-            if let Err(e) = Hudhook::builder()
-                .with::<ImguiOpenGl3Hooks>(MainHud::new())
-                .with_hmodule(hmodule)
-                .build()
-                .apply()
-            {
-                error!("Couldn't apply hooks: {e:?}");
-                // this thread is still in the DLL: see `eject_and_exit_thread`
-                unload::eject_and_exit_thread();
-            }
-        });
+        if swml::is_swml_mod() {
+            return TRUE;
+        }
+        std::thread::spawn(move || run(hmodule, MainHud::new()));
     }
     TRUE
+}
+
+/// Starts the suite as a swml mod, from `swml::swml_mod_init` (see `swml.rs`). The tweaks are
+/// built here, on swml's thread, before it switches on other mods' hooks, so the byte patterns
+/// are found in code nobody has patched yet; the overlay starts on a thread of its own as usual.
+pub(crate) fn start_as_swml_mod() -> anyhow::Result<()> {
+    let mut module = HMODULE::default();
+    let inside = PCWSTR((start_as_swml_mod as *const ()).cast::<u16>());
+    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    // SAFETY: a module lookup by an address inside this DLL; swml keeps the DLL loaded.
+    unsafe { GetModuleHandleExW(flags, inside, &raw mut module) }?;
+    let hmodule = HINSTANCE(module.0);
+    let hud = MainHud::new();
+    std::thread::Builder::new().name("swqols-overlay".into()).spawn(move || run(hmodule, hud))?;
+    Ok(())
+}
+
+/// The init thread: installs the overlay (hudhook) with the tweaks `hud` was built with.
+fn run(hmodule: HINSTANCE, hud: MainHud) {
+    // alloc_console().unwrap();
+
+    println!("Spawned thread");
+
+    std::panic::set_hook(Box::new(|panic_info| {
+        if let Some(str) = panic_info.payload().downcast_ref::<&str>() {
+            println!("panic occurred: {str:?}");
+        } else {
+            println!("panic occurred");
+        }
+    }));
+
+    if let Err(e) = Hudhook::builder().with::<ImguiOpenGl3Hooks>(hud).with_hmodule(hmodule).build().apply() {
+        error!("Couldn't apply hooks: {e:?}");
+        if swml::loaded() {
+            // swml keeps its mods loaded: the tweaks go on with their saved settings, without a UI
+            swml::log(&format!("couldn't install the overlay: {e:?}"));
+            swml::set_status("failed: couldn't install the overlay (see the log)");
+        } else {
+            // this thread is still in the DLL: see `eject_and_exit_thread`
+            unload::eject_and_exit_thread();
+        }
+    }
 }
 
 // Pins which DLL `WaitOnAddress`, `WakeByAddressAll` and `WakeByAddressSingle` (used by std's
@@ -519,6 +547,10 @@ impl MainHud {
     }
 
     fn uninit(&mut self) {
+        // swml keeps its mods loaded, and other mods' hooks may be chained onto ours
+        if swml::loaded() {
+            return;
+        }
         let mut ok = true;
 
         let map = std::mem::take(&mut self.tweaks);
@@ -730,7 +762,12 @@ impl ImguiRenderLoop for MainHud {
                     }
                 }
                 ui.text(tr1("[{}] Visibility", TOGGLE_MENU.display()));
-                if ui.button(tr("Eject")) {
+                if swml::loaded() {
+                    ui.text_disabled(tr("Loaded by SWML"));
+                    if ui.is_item_hovered() {
+                        ui.tooltip_text(tr("SWML keeps its mods loaded until the game closes, so the suite can't be ejected."));
+                    }
+                } else if ui.button(tr("Eject")) {
                     self.uninit();
                 }
                 ui.same_line();

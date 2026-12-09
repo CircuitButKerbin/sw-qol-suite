@@ -58,6 +58,11 @@ jobs:
           Copy-Item "$release/swqols.dll" "dist/swqols-$version.dll"
           Copy-Item "$release/swqols-inject.exe" "dist/swqols-inject.exe"
           Copy-Item "$release/version.txt" "dist/version.txt"
+          # The swml mod: a folder named after the mod id, holding the manifest the build wrote
+          # and the DLL under the name the manifest gives (see src/swml.rs).
+          New-Item -ItemType Directory -Force dist-swml/swqols | Out-Null
+          Copy-Item "$release/swqols.dll" "dist-swml/swqols/swqols.dll"
+          Copy-Item "$release/mod.ini" "dist-swml/swqols/mod.ini"
           "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Attest build provenance
@@ -66,12 +71,20 @@ jobs:
           subject-path: |
             dist/swqols-*.dll
             dist/swqols-inject.exe
+            dist-swml/swqols/swqols.dll
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: "swQolSuite-${{ steps.collect.outputs.version }}"
           path: dist/
+          if-no-files-found: error
+
+      - name: Upload the swml mod
+        uses: actions/upload-artifact@v4
+        with:
+          name: "swQolSuite-swml-${{ steps.collect.outputs.version }}"
+          path: dist-swml/
           if-no-files-found: error
 
   # Makes the build above a draft GitHub release when the push was a version tag. The draft is
@@ -93,8 +106,16 @@ jobs:
           name: "swQolSuite-${{ needs.build.outputs.version }}"
           path: dist
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: "swQolSuite-swml-${{ needs.build.outputs.version }}"
+          path: dist-swml
+
+      # the swml zip holds the mod's folder, which swml's "Add mods" takes as it is
       - name: Zip
-        run: cd dist && zip -r "../swQolSuite-${GITHUB_REF_NAME#v}.zip" .
+        run: |
+          (cd dist && zip -r "../swQolSuite-${GITHUB_REF_NAME#v}.zip" .)
+          (cd dist-swml && zip -r "../swQolSuite-${GITHUB_REF_NAME#v}-swml.zip" swqols)
 
       - name: Attest the zip
         uses: actions/attest-build-provenance@v2

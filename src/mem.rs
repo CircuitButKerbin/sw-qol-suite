@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hudhook::windows::Win32::System::Memory::{
-    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
+    VirtualAlloc, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_GUARD,
+    PAGE_NOACCESS,
 };
 use retour::{Function, GenericDetour};
 
@@ -159,6 +160,78 @@ where
             self.detour.disable()
         }
     }
+}
+
+/// A detour in swml's hook chain (see [`crate::swml`]): hooked once, through a [`swml_stub`]
+/// whose flag says whether the detour runs. Switching it never changes the chain, so a detour
+/// another mod chained on top of ours, or the original swml handed us, stays valid.
+struct SwmlDetoured {
+    /// the stub's on/off byte
+    flag: usize,
+    #[cfg(feature = "suspend-on-patch")]
+    target: usize,
+}
+
+impl Kept for SwmlDetoured {
+    #[cfg(feature = "suspend-on-patch")]
+    fn target(&self) -> usize {
+        self.target
+    }
+
+    unsafe fn toggle(&self, on: bool) -> retour::Result<()> {
+        // SAFETY: the flag is the stub's own byte, never freed; the stub only ever reads it.
+        unsafe { (*(self.flag as *const std::sync::atomic::AtomicU8)).store(u8::from(on), Ordering::Release) };
+        Ok(())
+    }
+}
+
+/// Size of a [`swml_stub`], rounded up to keep the next one's pointers aligned.
+const STUB_SIZE: usize = 40;
+/// Offset of the on/off byte in a [`swml_stub`].
+const STUB_FLAG: u8 = 35;
+
+/// Executable memory the stubs are carved from: (next free byte, end). Never freed: a game
+/// thread may be inside a stub at any time.
+static STUB_POOL: Mutex<(usize, usize)> = Mutex::new((0, 0));
+
+/// Writes a stub that swml's hook chain enters in place of `detour`, and returns its address.
+/// It goes to `detour` while its flag (off at first) is set, and otherwise to whatever
+/// `original` holds: the next link of the chain, which swml keeps up to date there.
+///
+/// ```text
+///  0  80 3D rel32 00        cmp  byte [rip+flag], 0
+///  7  75 0C                 jnz  +12 (to 21)
+///  9  48 A1 <original>      mov  rax, [original]     (RAX: free at a function's entry)
+/// 19  FF E0                 jmp  rax
+/// 21  FF 25 00000000        jmp  [rip+0]
+/// 27  <detour>              (8 bytes)
+/// 35  <flag>                (1 byte)
+/// ```
+fn swml_stub(detour: usize, original: *const usize) -> anyhow::Result<usize> {
+    let mut code = Vec::with_capacity(STUB_SIZE);
+    code.extend_from_slice(&[0x80, 0x3d]);
+    code.extend_from_slice(&u32::from(STUB_FLAG - 7).to_le_bytes()); // rel32 from the next instruction
+    code.extend_from_slice(&[0x00, 0x75, 0x0c, 0x48, 0xa1]);
+    code.extend_from_slice(&(original as usize).to_le_bytes());
+    code.extend_from_slice(&[0xff, 0xe0, 0xff, 0x25, 0x00, 0x00, 0x00, 0x00]);
+    code.extend_from_slice(&detour.to_le_bytes());
+    debug_assert_eq!(code.len(), usize::from(STUB_FLAG));
+    code.resize(STUB_SIZE, 0); // the flag (off) and padding
+
+    let mut pool = STUB_POOL.lock().unwrap_or_else(PoisonError::into_inner);
+    if pool.0 + STUB_SIZE > pool.1 {
+        const PAGE: usize = 4096;
+        // SAFETY: a fresh allocation, kept for the life of the process.
+        let page = unsafe { VirtualAlloc(None, PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) } as usize;
+        anyhow::ensure!(page != 0, "couldn't allocate memory for a swml hook stub");
+        *pool = (page, page + PAGE);
+    }
+    let stub = pool.0;
+    pool.0 += STUB_SIZE;
+    // SAFETY: `stub` is the start of STUB_SIZE unused bytes of our own executable allocation,
+    // which nothing runs until swml hooks it in.
+    unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, STUB_SIZE) };
+    Ok(stub)
 }
 
 /// Keeps every detour's trampoline allocated for good (see [`Hook`]).
@@ -353,9 +426,27 @@ impl<F: Function> FnSlot<F> {
     /// Detours the function at `addr` to `hook` and stores the trampoline (the way to call the
     /// original) in this slot. The detour is returned disabled; dropping it disables it.
     ///
+    /// When swml loaded the suite, the detour goes into swml's hook chain instead (see
+    /// [`crate::swml`]): this slot then holds the chain's next link, which swml keeps up to date,
+    /// which is why the slot has to be a `static`.
+    ///
     /// # Safety
     /// `addr` must be the entry of a function with `F`'s signature and calling convention.
-    pub unsafe fn detour(&self, addr: usize, hook: F) -> anyhow::Result<Hook<F>> {
+    pub unsafe fn detour(&'static self, addr: usize, hook: F) -> anyhow::Result<Hook<F>> {
+        if crate::swml::loaded() {
+            let stub = swml_stub(hook.to_ptr() as usize, self.addr.as_ptr())?;
+            // SAFETY: `addr` is the function's entry (our caller's promise); the stub has its
+            // signature as it only jumps; the slot is a static and `hook` reads it to call the
+            // original.
+            unsafe { crate::swml::hook(addr, stub, self.addr.as_ptr(), &format!("swQolSuite detour at {addr:#x}"))? };
+            let kept: Arc<dyn Kept> = Arc::new(SwmlDetoured {
+                flag: stub + usize::from(STUB_FLAG),
+                #[cfg(feature = "suspend-on-patch")]
+                target: addr,
+            });
+            KEPT.lock().unwrap_or_else(PoisonError::into_inner).push(kept.clone());
+            return Ok(Hook(kept, PhantomData));
+        }
         let detour = GenericDetour::new(F::from_ptr(addr as *const ()), hook)?;
         self.set(std::ptr::from_ref::<()>(detour.trampoline()) as usize);
         let kept: Arc<dyn Kept> = Arc::new(Detoured {
@@ -372,9 +463,54 @@ impl<F: Function> FnSlot<F> {
     /// # Safety
     /// As for [`detour`](Self::detour); also, `hook` starts running on the game's threads
     /// immediately.
-    pub unsafe fn hook(&self, addr: usize, hook: F) -> anyhow::Result<Hook<F>> {
+    pub unsafe fn hook(&'static self, addr: usize, hook: F) -> anyhow::Result<Hook<F>> {
         let detour = self.detour(addr, hook)?;
         detour.enable()?;
         Ok(detour)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" fn original(x: i32) -> i32 {
+        x + 1
+    }
+
+    extern "C" fn detour(x: i32) -> i32 {
+        x * 10
+    }
+
+    /// What swml may write into the slot later (another mod's detour joining the chain).
+    extern "C" fn other(x: i32) -> i32 {
+        x - 1
+    }
+
+    /// The stub swml's chain enters: off, it goes to what the slot holds (and follows the slot
+    /// when swml rewrites it); on, to the detour.
+    #[test]
+    fn swml_stub_follows_its_flag_and_slot() {
+        static SLOT: AtomicUsize = AtomicUsize::new(0);
+        SLOT.store(original as *const () as usize, Ordering::Release);
+        let stub = swml_stub(detour as *const () as usize, SLOT.as_ptr()).expect("stub");
+        // SAFETY: the stub only jumps, so it has the signature of what it jumps to.
+        let call: extern "C" fn(i32) -> i32 = unsafe { std::mem::transmute(stub) };
+        let flag = SwmlDetoured {
+            flag: stub + usize::from(STUB_FLAG),
+            #[cfg(feature = "suspend-on-patch")]
+            target: 0,
+        };
+
+        assert_eq!(call(4), 5, "off: the slot's function");
+        unsafe { flag.toggle(true).unwrap() };
+        assert_eq!(call(4), 40, "on: the detour");
+        unsafe { flag.toggle(false).unwrap() };
+        SLOT.store(other as *const () as usize, Ordering::Release);
+        assert_eq!(call(4), 3, "off: what the slot holds now");
+
+        // a second stub from the same page
+        let second = swml_stub(detour as *const () as usize, SLOT.as_ptr()).expect("second stub");
+        assert_eq!(second, stub + STUB_SIZE);
     }
 }

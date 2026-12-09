@@ -12,6 +12,9 @@
 //!   out without git. Everything after `+` is dot-separated identifiers, so it stays valid semver
 //!   and never turns into a pre-release. It's
 //!   also written to `version.txt` next to the built DLL.
+//! - `mod.ini` next to the built DLL: the manifest that makes the DLL a mod of the swml mod
+//!   loader (see `swml.rs`), with the package version. A swml install is a folder `swqols`
+//!   holding it and `swqols.dll`.
 //!
 //! - `swqols_private` (cfg): set when `private/mod.rs` exists, so `lib.rs` includes the private
 //!   tweaks. That folder is a separate repository, ignored by the public one; without it the
@@ -168,6 +171,29 @@ fn language_template(files: &[PathBuf]) -> String {
     csv
 }
 
+/// The swml mod manifest (`mod.ini`). swml reads `[mod]`: `id` must be the folder's name;
+/// `multiplayer=local` says only this PC needs the mod, so it doesn't stand in the way of joining
+/// a game; `server=off` keeps it out of dedicated servers; `api=1` is the swml API version the
+/// suite needs (it uses only the v1 table).
+fn swml_manifest(package: &str) -> String {
+    // swml compares versions; the build metadata after `+` isn't part of one
+    let version = package.split('+').next().unwrap_or(package);
+    let authors = std::env::var("CARGO_PKG_AUTHORS").unwrap_or_default().replace(':', ", ");
+    format!(
+        "[mod]\n\
+         id=swqols\n\
+         name=swQolSuite\n\
+         version={version}\n\
+         author={authors}\n\
+         summary=Quality-of-life tweaks for the workbench, menus and loading.\n\
+         dll=swqols.dll\n\
+         api=1\n\
+         multiplayer=local\n\
+         server=off\n\
+         default_enabled=1\n"
+    )
+}
+
 fn git(args: &[&str]) -> Option<String> {
     let out = Command::new("git").args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -245,6 +271,9 @@ fn main() {
         Some(dir) => {
             if let Err(e) = fs::write(dir.join("version.txt"), format!("{version}\n")) {
                 println!("cargo:warning=couldn't write version.txt: {e}");
+            }
+            if let Err(e) = fs::write(dir.join("mod.ini"), swml_manifest(&package)) {
+                println!("cargo:warning=couldn't write mod.ini: {e}");
             }
         },
         None => println!("cargo:warning=couldn't find the profile directory for version.txt in {}", out_dir.display()),
