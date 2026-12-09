@@ -2,6 +2,9 @@
   "permissions": {
     "additionalDirectories": [
       "/home/jebkerman/git/stormworks-internals"
+    ],
+    "allow": [
+      "Bash(python3 ~/.claude/skills/vikunja/vikunja.py:*)"
     ]
   }
 }

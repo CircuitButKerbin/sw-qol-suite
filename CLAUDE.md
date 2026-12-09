@@ -163,6 +163,28 @@ dependencies, check `llvm-objdump -p swqols.dll | grep 'DLL Name'` shows no `ver
 `#[link(name = "synchronization")]` note in `src/lib.rs`): a DLL that fails to load injects with
 no visible effect and no error.
 
+## Tasks (Vikunja)
+
+Planned and in-progress work is tracked in the `SWQ` project on the maintainer's Vikunja
+instance, reached with the user-level `vikunja` skill (`~/.claude/skills/vikunja/`). It isn't
+part of this repository and may not be set up on another machine: skip this section there.
+
+- **Name the task in the commit.** Put its identifier in the subject or body: `feat: copy sign
+  paint (SWQ-12)`. Write `closes SWQ-12` when the commit finishes it. Don't invent identifiers:
+  look the task up (`vikunja.py tasks --project SWQ`) or, if there is none, offer to create one
+  before starting work the user describes.
+- **After committing**, run `vikunja.py git-sync` (add `--close` only if the commit says
+  closes/fixes). It comments the hash, `repo@branch` and subject on each task mentioned, and is
+  safe to repeat. Use `--dry-run` first if unsure.
+- **Keep progress current.** While a task is in flight, set `vikunja.py edit SWQ-n --percent N`;
+  mark it done when it ships. Vikunja's Gantt/Kanban views and `vikunja.py progress SWQ` read
+  these.
+- A commit that predates the convention can be linked with `vikunja.py comment SWQ-n "<p>Commit
+  <code>abc1234567</code> on <code>repo@branch</code>: subject</p>"`; never rewrite history to
+  add an identifier.
+- Private tweaks' tasks stay in Vikunja under their own identifiers, never named in public
+  files (same rule as everything else about them).
+
 ## Game internals (shared notes)
 
 What is known about the game (structures, functions, events, timings) is written up in
