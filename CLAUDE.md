@@ -134,6 +134,10 @@ The suite can also run as a mod of the swml mod loader (`src/swml.rs`, `mod.ini`
   bytes.
 
 Plain injection behaves as before. Check a change to start-up or to `mem::FnSlot` for both.
+The stub has a unit test that runs on the Windows target under Wine
+(`CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=wine cargo xwin test --target x86_64-pc-windows-msvc
+--lib -- mem::tests`). `scripts/install-swml-proton.sh` installs a build into swml's folder in
+the game's Proton prefix.
 
 ## Byte patterns (AOBs)
 

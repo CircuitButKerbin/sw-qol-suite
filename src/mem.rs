@@ -469,3 +469,48 @@ impl<F: Function> FnSlot<F> {
         Ok(detour)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" fn original(x: i32) -> i32 {
+        x + 1
+    }
+
+    extern "C" fn detour(x: i32) -> i32 {
+        x * 10
+    }
+
+    /// What swml may write into the slot later (another mod's detour joining the chain).
+    extern "C" fn other(x: i32) -> i32 {
+        x - 1
+    }
+
+    /// The stub swml's chain enters: off, it goes to what the slot holds (and follows the slot
+    /// when swml rewrites it); on, to the detour.
+    #[test]
+    fn swml_stub_follows_its_flag_and_slot() {
+        static SLOT: AtomicUsize = AtomicUsize::new(0);
+        SLOT.store(original as *const () as usize, Ordering::Release);
+        let stub = swml_stub(detour as *const () as usize, SLOT.as_ptr()).expect("stub");
+        // SAFETY: the stub only jumps, so it has the signature of what it jumps to.
+        let call: extern "C" fn(i32) -> i32 = unsafe { std::mem::transmute(stub) };
+        let flag = SwmlDetoured {
+            flag: stub + usize::from(STUB_FLAG),
+            #[cfg(feature = "suspend-on-patch")]
+            target: 0,
+        };
+
+        assert_eq!(call(4), 5, "off: the slot's function");
+        unsafe { flag.toggle(true).unwrap() };
+        assert_eq!(call(4), 40, "on: the detour");
+        unsafe { flag.toggle(false).unwrap() };
+        SLOT.store(other as *const () as usize, Ordering::Release);
+        assert_eq!(call(4), 3, "off: what the slot holds now");
+
+        // a second stub from the same page
+        let second = swml_stub(detour as *const () as usize, SLOT.as_ptr()).expect("second stub");
+        assert_eq!(second, stub + STUB_SIZE);
+    }
+}
