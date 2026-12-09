@@ -68,3 +68,8 @@ cp "$SRC_INI" "$DEST/mod.ini.new" && mv -f "$DEST/mod.ini.new" "$DEST/mod.ini"
 
 echo "Installed $(grep -m1 '^version=' "$DEST/mod.ini" | cut -d= -f2) into $DEST"
 echo "Start Stormworks from Steam; swml's log for the suite is $SWML_ROOT/logs/mods/swqols.log"
+# a fresh Linux install of swml leaves mods it doesn't list off ([profile] default_disabled=1)
+if tr -d '\r' < "$SWML_ROOT/swml.ini" 2>/dev/null | grep -q '^default_disabled=1' \
+    && ! tr -d '\r' < "$SWML_ROOT/swml.ini" | grep -q '^swqols=1'; then
+    echo "Note: swml starts mods it doesn't list switched off; tick swQolSuite in swml's mod window before Play."
+fi
