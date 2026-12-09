@@ -1,6 +1,6 @@
 //! The graph of nodes `load_save` builds while a world loads, and the game's pass over it that
 //! merges nodes lying within a metre of each other (`FUN_140293340`,
-//! [`crate::internals::aob::MERGE_CLOSE_NODES`]). 1.15.27.
+//! [`crate::internals::aob::MERGE_CLOSE_NODES`]). 1.15.28 (unchanged from 1.15.27).
 //!
 //! The graph is a ring of nodes, each with a position and a ring of edges; an edge names its
 //! target by index into the ring of nodes.
@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use super::ring::{self, Ring};
 use crate::mem::{rd, wr};
 
-/// Offsets (1.15.27).
+/// Offsets (1.15.28, unchanged from 1.15.27).
 pub mod off {
     pub const NODE_SIZE: usize = 0x40;
     pub const NODE_POS: usize = 0x8; // f64x3

@@ -1,4 +1,4 @@
-//! The C runtime statically linked into the game (1.15.27).
+//! The C runtime statically linked into the game (1.15.28, unchanged from 1.15.27).
 
 /// Offset into `_fsopen` ([`crate::internals::aob::CRT_FSOPEN`]) of its `CALL _errno`: the way
 /// to find `_errno`, which has no pattern of its own.

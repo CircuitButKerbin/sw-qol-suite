@@ -152,7 +152,7 @@ object rather than putting it in a tweak.
   to our hooks; they live in the same modules.
 - State that belongs to a tweak (which editor is current, what was captured by a hook, caches)
   stays in the tweak, not in `internals`.
-- Offsets are for the build named at the top of the module (currently 1.15.27). When one changes,
+- Offsets are for the build named at the top of the module (currently 1.15.28). When one changes,
   fix it there and nowhere else.
 
 ## Checking a change

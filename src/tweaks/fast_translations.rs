@@ -8,8 +8,8 @@
 //! comparison (`FUN_1406098b0` -> `FUN_14031f210` -> translate). With hundreds of components
 //! that's thousands of full table scans; profiled at ~60% of the ~1 s workbench-entry hang.
 //!
-//! The table (returned by the getter) is a ring of 0x30-byte entries at `+0xff48`
-//! (`data`, `cap` @`+0xff50`, `head` @`+0xff54`, `count` @`+0xff58`):
+//! The table (returned by the getter) is a ring of 0x30-byte entries at `+0xff60`
+//! (`data`, `cap` @`+0xff68`, `head` @`+0xff6c`, `count` @`+0xff70`):
 //! `{ key: mm_string @+0x00, text: mm_string @+0x10, override: mm_string @+0x20 }`, where an
 //! `mm_string` is `{ char* data, u32 len, u32 cap }` and a non-empty `override` wins. We keep a
 //! `key -> slot` hash index, rebuilt whenever the ring's shape changes, and answer hits by

@@ -84,8 +84,9 @@ extern "system" fn custom_fade() {
         "sub rsp, 0x28",
         "mov rdx, r15",                      // original code
         "call [rax + 0xf0]",                 // original code
-        "add dword ptr [r13 + 0xbdcf0], 15", // inc by 15 instead of 1 - on 1.15.19
+        "add dword ptr [r13 + {fade_cur}], 15", // inc by 15 instead of 1
         "add rsp, 0x28",
         "ret",
+        fade_cur = const crate::internals::menu::off::MENU_FADE_CUR,
     );
 }

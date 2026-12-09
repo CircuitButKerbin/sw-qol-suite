@@ -1,5 +1,5 @@
 //! The transition (loading) screen, `c_application_transition`, and the part of the application
-//! object that asks for one (1.15.27).
+//! object that asks for one (1.15.28).
 //!
 //! Something that wants to change game state (the menu starting a world, a world exiting to the
 //! menu) writes the state to go to and sets a "pending" flag on the application. The
@@ -10,12 +10,12 @@
 
 use crate::mem::{ok, rd};
 
-/// Offsets (1.15.27).
+/// Offsets (1.15.28: the application grew by 0x98, the transition shrank by 0x60).
 pub mod off {
-    pub const APP_NEXT_STATE: usize = 0x4ea8; // i32, the game state the pending transition goes to
-    pub const APP_TRANSITION_PENDING: usize = 0x4eac; // u8, set to ask for a transition; the update clears it
-    pub const TRANS_STAGE: usize = 0x5b8; // i32, 0 while loading; non-zero once done and the bar is full
-    pub const TRANS_DONE: usize = 0xa78; // u8, set (through vtable slot 23) when the loading itself is done
+    pub const APP_NEXT_STATE: usize = 0x4f40; // i32, the game state the pending transition goes to
+    pub const APP_TRANSITION_PENDING: usize = 0x4f44; // u8, set to ask for a transition; the update clears it
+    pub const TRANS_STAGE: usize = 0x558; // i32, 0 while loading; non-zero once done and the bar is full
+    pub const TRANS_DONE: usize = 0xa18; // u8, set (through vtable slot 23) when the loading itself is done
 }
 
 /// The game state a transition was just asked for, if one was and the update hasn't picked it

@@ -5,13 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.4.3-rc.1]
 
 ### Added
 - Experimental feature `suspend-on-patch` for improved safety when toggling tweaks.
 - Workbench overlays and the component properties window hide while the vehicle browser, the save menu, a dialog or the inventory is open, and the overlays hide in logic view.
 
 ### Changed
+- Updated for Stormworks v1.15.28. Tweaks that failed to load on it (editor camera, overlays, placement checks, mirror and Ctrl+Click eyedrop, translations, loading screen, multithreaded loading, dev mode) work again, and the vehicle editor, vehicle bodies, solid rockets and the loading screen are read at their new layouts.
 - Workbench overlays and windows disappear as soon as the editor is left, instead of up to half a second later.
 
 ### Fixed

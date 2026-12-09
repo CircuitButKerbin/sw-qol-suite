@@ -1,6 +1,6 @@
 [package]
 name = "swqols"
-version = "0.4.3-dev+XG-JEB"
+version = "0.4.3-rc.1+XG-JEB"
 repository = "https://github.com/CircuitButKerbin/sw-qol-suite"
 authors = ["PieKing1215", "HvTcCore"]
 license = "MIT OR Apache-2.0"
