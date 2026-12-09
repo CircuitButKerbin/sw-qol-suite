@@ -3,10 +3,10 @@
 
 use crate::mem::rd;
 
-/// Offsets (1.15.27).
+/// Offsets (1.15.28; the `FUN_…` names are 1.15.27 ones, the call offsets did not change).
 pub mod off {
     // the table
-    pub const RING: usize = 0xff48; // ring<entry>
+    pub const RING: usize = 0xff60; // ring<entry> (0xff48 on 1.15.27)
     pub const ENTRY: usize = 0x30; // size of an entry
     pub const E_KEY: usize = 0x00; // mm_string
     pub const E_TEXT: usize = 0x10; // mm_string, the translation

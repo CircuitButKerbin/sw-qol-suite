@@ -7,7 +7,7 @@
 
 use crate::mem::{ok, rd};
 
-/// Offsets into a property widget (1.15.27).
+/// Offsets into a property widget (1.15.28, unchanged from 1.15.27).
 pub mod off {
     pub const EL_APPLY: usize = 0x128; // vtable slot 37: write UI state -> field
 

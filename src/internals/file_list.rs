@@ -5,7 +5,7 @@ use super::mm_string;
 use super::ring::Ring;
 use crate::mem::{ok, rd};
 
-/// Offsets (1.15.27).
+/// Offsets (1.15.28, unchanged from 1.15.27).
 pub mod off {
     pub const LIST_ENTRIES: usize = 0x58; // ring<entry*>
     pub const ENTRY_PATH: usize = 0xe8; // mm_string, the file (same entry as `editor::file_entry`)

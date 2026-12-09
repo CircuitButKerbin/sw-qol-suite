@@ -311,7 +311,7 @@ impl Tweak for EditorOverlayTweak {
         // the layers ask components for their class
         rtti::set_image(builder.region.start_address, builder.region.start_address + builder.region.size);
 
-        // Editor camera update, up to (not including) the `CMP byte [RCX+0xe1a]`
+        // Editor camera update, up to (not including) the `CMP byte [RCX+0xe52]`
         // that the camera speed tweak patches.
         let addr = aob::EDITOR_CAMERA_UPDATE.find(builder.region)?;
 

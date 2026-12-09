@@ -1,6 +1,6 @@
 //! Shared hooks on the ways `c_game_state_vehicle_editor` stops being usable (1.15.27):
 //!
-//! - its scalar deleting destructor (`FUN_1408141b0`, vtable slot 0, object size `0x9cf8`);
+//! - its scalar deleting destructor (`FUN_140875210`, vtable slot 0, object size `0x9d30`);
 //! - its unload (`FUN_1407d2fe0`, vtable slot 2), which destroys every element of the editor's
 //!   UI (the interface at `ED_INTERFACE`, the property widgets, ...) and releases its resources
 //!   but leaves the editor object allocated, with its pointers to that UI dangling.

@@ -201,18 +201,18 @@ impl Tweak for TransformEditTweak {
                     ];
                     inject.extend_from_slice(&(hook_ctrl_click as *const () as usize).to_le_bytes());
                     inject.extend_from_slice(&[0xff, 0xd0]); // CALL RAX
-                    inject.extend_from_slice(&[0x48, 0x8b, 0x4c, 0x24, 0x68]); // MOV RCX,[RSP+0x68]
-                    // pad with NOP
-                    inject.resize(aob::CTRL_CLICK_EYEDROP.size(), 0x90);
+                    // exactly the 15 bytes of the pattern: the game's code after the call (which
+                    // reloads RCX) runs as before, so nothing of it is replayed here
+                    debug_assert_eq!(inject.len(), aob::CTRL_CLICK_EYEDROP.size());
                     inject
                 },
                 InjectAt::Start,
             )?;
 
         // SAFETY: the pattern (not yet overwritten by the injection) ends with
-        // `CALL set_placing_component` followed by a 5 byte MOV, so that's where the call is.
+        // `CALL set_placing_component`, so that's where the call is.
         unsafe {
-            let call = hook_ctrl_click_injection.entry_point + aob::CTRL_CLICK_EYEDROP.size() - 10;
+            let call = hook_ctrl_click_injection.entry_point + aob::CTRL_CLICK_EYEDROP.size() - 5;
             SET_PLACING_COMPONENT_FN.set(call_target(call)?);
         }
 

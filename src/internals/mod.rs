@@ -2,7 +2,7 @@
 //! structures are laid out (everything else). Tweaks decide what to do; the modules here know
 //! how the game is built, so a game update is fixed here.
 //!
-//! Offsets are for 1.15.27 unless a module says otherwise.
+//! Offsets are for 1.15.28 unless a module says otherwise.
 
 pub mod aob;
 pub mod compartment;
@@ -11,6 +11,7 @@ pub mod crt;
 pub mod editor;
 pub mod file_list;
 pub mod microcontroller;
+pub mod menu;
 pub mod mm_string;
 pub mod node_graph;
 pub mod paint_ui;
