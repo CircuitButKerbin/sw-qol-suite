@@ -10,6 +10,7 @@ split by what it knows:
 | `src/mem.rs` | Raw memory access and calling game functions. Nothing game-specific. |
 | `src/stack.rs` | Walking another thread's stack. Nothing game-specific. |
 | `src/unload.rs` | What an eject has to wait for before the DLL can be freed. |
+| `src/swml.rs` | Running as a mod of the swml loader: its API table, `swml_mod_init`, its hook chain. Nothing game-specific. |
 | `src/keybinds.rs` | Keys the user can rebind: `Keybind`, the Keybinds window, the `[keybinds]` config table. Nothing game-specific. |
 | `src/overlay.rs` | Drawing over the 3D view: `Camera` (projection), `Painter`, colours. Knows nothing about the editor or where the camera comes from. |
 
@@ -117,6 +118,22 @@ game's other threads while a detour is put in or taken out (`src/suspend.rs`), a
 under one stop: use it around anything that toggles many detours at once. Check a change to
 `mem.rs` both ways (`clippy` with and without the feature). A build with it sets the
 `sw-qol.suspend-on-patch` crash note to `true`.
+
+## swml
+
+The suite can also run as a mod of the swml mod loader (`src/swml.rs`, `mod.ini` written by
+`build.rs`, the `-swml.zip` from CI). When swml loaded it (`swml::loaded()`):
+
+- `swml_mod_init` builds the tweaks synchronously, before swml enables other mods' hooks, and
+  `DllMain` does nothing.
+- `FnSlot::detour`/`hook` put the detour into swml's hook chain, through a stub with an on/off
+  flag; `Hook::enable`/`disable` only flip the flag. This is why a `FnSlot` that is hooked must
+  be a `static`: swml writes the chain's next link into it whenever the chain changes.
+- There is no eject: swml keeps its mods loaded, and its other mods' hooks may sit on ours.
+- Byte injections are not part of the chain: one only conflicts with a mod patching the same
+  bytes.
+
+Plain injection behaves as before. Check a change to start-up or to `mem::FnSlot` for both.
 
 ## Byte patterns (AOBs)
 
