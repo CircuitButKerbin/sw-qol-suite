@@ -16,13 +16,14 @@ use super::ring::Ring;
 use super::{editor, mm_string, rtti};
 use crate::mem::{ok, rd, wr};
 
-/// Offsets (1.15.27).
+/// Offsets (1.15.28). The body lost 0x58 bytes below `0x250` in 1.15.28 (vehicle sync rework):
+/// every `BODY_*` moved by -0x58 from 1.15.27.
 pub mod off {
     // body
-    pub const BODY_TF: usize = 0x2c8; // f32 4x4, body voxel space (m) -> vehicle
-    pub const BODY_VEHICLE: usize = 0x250; // ptr
-    pub const BODY_COMPONENTS: usize = 0x3f0; // ring<ptr>, every component
-    pub const BODY_LOGIC: usize = 0x408; // ring<ptr>, components that own slots/couplings
+    pub const BODY_TF: usize = 0x270; // f32 4x4, body voxel space (m) -> vehicle
+    pub const BODY_VEHICLE: usize = 0x1f8; // ptr
+    pub const BODY_COMPONENTS: usize = 0x398; // ring<ptr>, every component
+    pub const BODY_LOGIC: usize = 0x3b0; // ring<ptr>, components that own slots/couplings
     pub const VEHICLE_TF: usize = 0x190; // f64 4x4, vehicle -> world
 
     // component
@@ -578,8 +579,8 @@ pub mod radar {
 pub mod rocket {
     pub const CLASS: &str = "c_scene_vehicle_component_solid_rocket";
     pub const COMP_DEF: usize = 0x58;
-    pub const COMP_BURN_RATE: usize = 0x7a4; // f32 0.01..1 ("burn_rate")
-    pub const COMP_FUEL_FACTOR: usize = 0x7a8; // f32 0.01..1 ("fuel_factor")
+    pub const COMP_BURN_RATE: usize = 0x5ac; // f32 0.01..1 ("burn_rate"); 0x7a4 on 1.15.27
+    pub const COMP_FUEL_FACTOR: usize = 0x5b0; // f32 0.01..1 ("fuel_factor"); 0x7a8 on 1.15.27
     pub const DEF_MASS: usize = 0x2b0; // f32 "mass"
     pub const DEF_VOXELS: usize = 0xb8; // u32 voxel count
     /// Every rocket part pushes itself down by `10 × fuel_factor × voxels × remaining/capacity`

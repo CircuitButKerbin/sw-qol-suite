@@ -10,7 +10,7 @@ use super::editor;
 use super::ring::Ring;
 use crate::mem::{ok, rd, wr};
 
-/// Offsets (1.15.27).
+/// Offsets (1.15.28, unchanged from 1.15.27).
 pub mod off {
     pub const IF_PAINT_BOX: usize = 0x68; // c_ui_vehicle_editor_paint_box*
     pub const PB_BUTTON: usize = 0x78; // paint button (holds the colour at +0x68, swatch at +0x60)

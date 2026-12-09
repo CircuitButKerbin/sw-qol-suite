@@ -1,8 +1,9 @@
-//! The vehicle editor, `c_game_state_vehicle_editor` (object size `0x9cf8` on 1.15.27).
+//! The vehicle editor, `c_game_state_vehicle_editor` (object size `0x9d30` on 1.15.28, `0x9cf8` on
+//! 1.15.27: 1.15.28 inserted 0x38 bytes between `0x9f0` and `0xab0`, moving every field above).
 
 use crate::mem::{ok, rd};
 
-/// Offsets into the editor (1.15.27).
+/// Offsets into the editor (1.15.28; the `FUN_…` names in comments are 1.15.27 ones).
 pub mod off {
     pub const ED_CTX: usize = 0x8; // ptr, the context the game passes to mesh/geometry builders
     pub const ED_CAM_POS: usize = 0xe0; // f64x3   (camera object at +0x78, its +0x68)
@@ -10,34 +11,34 @@ pub mod off {
     pub const ED_CAM_UP: usize = 0x2cc; // f32x3   (camera +0x254)
     pub const ED_CAM_RIGHT: usize = 0x2d8; // f32x3 (camera +0x260)
     pub const ED_CAM_FOV: usize = 0x2f0; // f32, full vertical angle in radians (camera +0x278)
-    pub const ED_VEHICLE: usize = 0x13c8; // ptr -> vehicle (ring of body ptrs at +0)
-    pub const ED_PLACE_TRANSFORM: usize = 0x1428; // placement transform (what update_quaternion gets)
-    pub const ED_PLACE_POS: usize = 0x1440; // i32x3 voxel           (transform +0x18)
-    pub const ED_PLACE_BODY: usize = 0x1450; // ptr target body       (transform +0x28)
-    pub const ED_PLACE_MAT: usize = 0x14c4; // i32x9 rotation_mat3i_cur (transform +0x9c)
-    pub const ED_PLACE_MAT_PREV: usize = 0x14a0; // i32x9 rotation_mat3i_prev, what placed components get
-    pub const ED_PLACE_MATF: usize = 0x14e8; // f32x9 rotation_mat3f_cur, what the placement preview is drawn with
-    pub const ED_PREVIEW_NODES: usize = 0xe28; // ptr u8, whether the placement preview also draws logic nodes
+    pub const ED_VEHICLE: usize = 0x1400; // ptr -> vehicle (ring of body ptrs at +0)
+    pub const ED_PLACE_TRANSFORM: usize = 0x1460; // placement transform (what update_quaternion gets)
+    pub const ED_PLACE_POS: usize = 0x1478; // i32x3 voxel           (transform +0x18)
+    pub const ED_PLACE_BODY: usize = 0x1488; // ptr target body       (transform +0x28)
+    pub const ED_PLACE_MAT: usize = 0x14fc; // i32x9 rotation_mat3i_cur (transform +0x9c)
+    pub const ED_PLACE_MAT_PREV: usize = 0x14d8; // i32x9 rotation_mat3i_prev, what placed components get
+    pub const ED_PLACE_MATF: usize = 0x1520; // f32x9 rotation_mat3f_cur, what the placement preview is drawn with
+    pub const ED_PREVIEW_NODES: usize = 0xe60; // ptr u8, whether the placement preview also draws logic nodes
     // symmetry placement (FUN_140803a20): 0 off, 1 = YZ plane (mirrors X), 2 = XZ (Y), 3 = XY (Z)
-    pub const ED_SYMMETRY: usize = 0xe80; // i32
-    pub const ED_SELECTION: usize = 0x13d0; // ptr -> the selection tool's vehicle (ring of body ptrs at +0)
-    pub const ED_PLACE_DEF: usize = 0x1580; // ptr definition being placed
+    pub const ED_SYMMETRY: usize = 0xeb8; // i32
+    pub const ED_SELECTION: usize = 0x1408; // ptr -> the selection tool's vehicle (ring of body ptrs at +0)
+    pub const ED_PLACE_DEF: usize = 0x15b8; // ptr definition being placed
     // the placement group the mirror keys flip, through `set_placement_mirror(group, bits)`
-    pub const ED_PLACE_GROUP: usize = 0x1588;
+    pub const ED_PLACE_GROUP: usize = 0x15c0;
     pub const GROUP_MIRROR: usize = 0x1e8; // u8 mirror bits (x=1, y=2, z=4)
     // editor tool mode, set by FUN_140802e50(editor, mode): 0 build, 10 paint (leaving 10 closes
     // the paint-mode shelf; the paint eyedropper only runs in 10)
-    pub const ED_MODE: usize = 0xe7c; // i32
-    pub const ED_SELECT_STATE: usize = 0xfe0; // i32, the selection tool's state (set by FUN_14080abe0)
+    pub const ED_MODE: usize = 0xeb4; // i32
+    pub const ED_SELECT_STATE: usize = 0x1018; // i32, the selection tool's state (set by FUN_14080abe0)
     // u8, whether the load menu was opened by the selection tool's LOAD CONTENT (event 0x5e sets
     // it, LOAD's event 8 clears it): a chosen file then goes into the selection, not the vehicle
-    pub const ED_LOAD_CONTENT: usize = 0x13ac;
+    pub const ED_LOAD_CONTENT: usize = 0x13e4;
     // vtable slot 20, `on_ui_event(editor, a2, a3, a4, a5, event)` (`FUN_1407fdf70`): the per-frame
     // update calls it, with its own arguments, for every UI event that came in
     pub const ED_VT_UI_EVENT: usize = 0xa0;
-    pub const ED_PAINT_STROKE: usize = 0x156a; // u8, set while the paint button is held
-    pub const ED_REBUILD_FLAG: usize = 0xe38; // u8* passed on to the body mesh rebuild
-    pub const ED_SELECTED: usize = 0x1550; // ptr component
+    pub const ED_PAINT_STROKE: usize = 0x15a2; // u8, set while the paint button is held
+    pub const ED_REBUILD_FLAG: usize = 0xe70; // u8* passed on to the body mesh rebuild
+    pub const ED_SELECTED: usize = 0x1588; // ptr component
     pub const ED_PANEL: usize = 0x8f0; // property panel: +0 component, +8 ring<ptr element>
     pub const PANEL_ELEMENTS: usize = 0x8;
     pub const ED_INTERFACE: usize = 0x8a8; // c_ui_vehicle_editor_interface*
@@ -50,8 +51,8 @@ pub mod off {
     // 0x65/0x66 toggle it; leaving build mode or screen 1 closes it)
     pub const INV_OPEN: usize = 0x88;
     pub const ED_PAINT_COLOR: usize = 0x8b0; // u32 RGBA
-    pub const ED_PALETTE: usize = 0xe60; // ring<u32>* (custom palette, in the settings block)
-    pub const ED_PRESETS: usize = 0x20d8; // ring<u32> inline (preset colours)
+    pub const ED_PALETTE: usize = 0xe98; // ring<u32>* (custom palette, in the settings block)
+    pub const ED_PRESETS: usize = 0x2110; // ring<u32> inline (preset colours)
 }
 
 /// Value of [`off::ED_MODE`] while painting.
@@ -172,13 +173,13 @@ pub struct Transform {
 #[memory_layout::memory_layout]
 #[repr(C)]
 pub struct GameStateEditor {
-    #[field_offset(0x1428)]
+    #[field_offset(0x1460)]
     pub place_transform: Transform,
-    #[field_offset(0x1580)]
+    #[field_offset(0x15b8)]
     pub placing_flip_type: *mut (),
-    #[field_offset(0x1588)]
+    #[field_offset(0x15c0)]
     pub flip_parent: FlipParent,
-    #[field_offset(0x26f0)]
+    #[field_offset(0x2728)]
     pub dev_ui_visible: bool,
 }
 

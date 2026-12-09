@@ -3,7 +3,7 @@
 
 use crate::mem::{ok, rd};
 
-/// Offsets (1.15.27).
+/// Offsets (1.15.28, unchanged from 1.15.27).
 pub mod off {
     // std::wstring (MSVC)
     pub const WSTR_BUF: usize = 0x00; // wchar_t[8] in place, or wchar_t* when the capacity is 8 or more

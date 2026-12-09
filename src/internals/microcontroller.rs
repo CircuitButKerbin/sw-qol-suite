@@ -12,7 +12,7 @@ use super::ring::Ring;
 use super::ui::set_xy;
 use crate::mem::{rd, wr};
 
-/// Offsets (1.15.27).
+/// Offsets (1.15.28, unchanged from 1.15.27).
 pub mod off {
     // the microcontroller editor (`this` of its per-frame update)
     pub const EDITOR_VIEW: usize = 0x98; // editor sub-object holding the size widgets

@@ -19,9 +19,9 @@ impl Tweak for DevModeTweak {
         let inject = builder.injection(
             // dev id check
             &aob::DEV_ID_CHECK,
-            // replace the JZ with JNZ
+            // replace the JZ (the pattern's last instruction) with JNZ
             vec![0x75],
-            InjectAt::StartOffset(4),
+            InjectAt::EndOffset(-1),
         )?;
 
         builder

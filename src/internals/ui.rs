@@ -4,7 +4,7 @@
 
 use crate::mem::{rd, vfunc, wr};
 
-/// Offsets (1.15.27).
+/// Offsets (1.15.28, unchanged from 1.15.27).
 pub mod off {
     // mm_ui_element / mm_ui_element_composite
     pub const POS: usize = 0x08; // f32 x, y

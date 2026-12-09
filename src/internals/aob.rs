@@ -16,6 +16,7 @@ use memory_rs::internal::memory_region::MemoryRegion;
 /// (the Steam depot and manifest ids pin the exact executable). `unknown` stands in for
 /// whatever wasn't recorded.
 pub mod version {
+    pub const V1_15_28: &str = "1.15.28-steam.573091.4213864598073826592";
     pub const V1_15_27: &str = "1.15.27-steam.573091.2886217880485175209";
     pub const V1_15_19: &str = "1.15.19-steam.unknown.unknown";
     pub const V1_15_1: &str = "1.15.1-steam.unknown.unknown";
@@ -120,8 +121,8 @@ pub const FORMAT_F32: Aob = Aob {
 
 #[rustfmt::skip]
 pub const EDITOR_CAMERA_UPDATE: Aob = Aob {
-    finds: "entry of the vehicle editor's camera update (`FUN_1407f39e0`), up to but not including the `CMP byte [RCX+0xe1a]` that `EDITOR_CAMERA_SPEED` matches",
-    version: version::V1_15_27,
+    finds: "entry of the vehicle editor's camera update (`FUN_140854540`), up to but not including the `CMP byte [RCX+0xe52]` that `EDITOR_CAMERA_SPEED` matches",
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
         0x48, 0x8b, 0xc4,                               // MOV    RAX,RSP
         0x48, 0x89, 0x58, 0x20,                         // MOV    [RAX+0x20],RBX
@@ -138,7 +139,7 @@ pub const EDITOR_CAMERA_UPDATE: Aob = Aob {
         0x48, 0x8b, 0x05, _, _, _, _,                   // MOV    RAX,[security_cookie]
         0x48, 0x33, 0xc4,                               // XOR    RAX,RSP
         0x48, 0x89, 0x85, 0x00, 0x01, 0x00, 0x00,       // MOV    [RBP+0x100],RAX
-        0x48, 0x8b, 0x81, 0x50, 0x0e, 0x00, 0x00,       // MOV    RAX,[RCX+0xe50]
+        0x48, 0x8b, 0x81, _, _, _, _,                   // MOV    RAX,[RCX+0xe88] (0xe50 on 1.15.27)
         0x49, 0x8b, 0xf0,                               // MOV    RSI,R8
         0x48, 0x8b, 0xfa,                               // MOV    RDI,RDX
         0x48, 0x8b, 0xd9,                               // MOV    RBX,RCX
@@ -153,10 +154,14 @@ pub const EDITOR_CAMERA_UPDATE: Aob = Aob {
 #[rustfmt::skip]
 pub const DEV_ID_CHECK: Aob = Aob {
     finds: "the developer id comparison (`CMP [RAX+RDX*8],RSI; JZ`) that gates dev mode",
-    version: version::UNKNOWN,
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
-        0x48, 0x39, 0x34, 0xd0, // CMP        qword ptr [RAX + RDX*0x8],RSI
-        0x74, _                 // JZ
+        // the lookup in the global id ring; 1.15.28 has the same CMP/JZ in the placement
+        // support check, over a ring reached through registers instead
+        0xf7, 0x35, _, _, _, _,       // DIV        dword ptr [ring capacity]
+        0x48, 0x8b, 0x05, _, _, _, _, // MOV        RAX,qword ptr [ring data]
+        0x48, 0x39, 0x34, 0xd0,       // CMP        qword ptr [RAX + RDX*0x8],RSI
+        0x74, _                       // JZ         (the injection flips this, two bytes from the end)
     ],
 };
 
@@ -167,9 +172,9 @@ pub const DEV_ID_CHECK: Aob = Aob {
 #[rustfmt::skip]
 pub const EDITOR_CAMERA_SPEED: Aob = Aob {
     finds: "the editor camera's speed selection, `xmm5 = editor->shift_down ? 0.2 : 1.0`",
-    version: version::UNKNOWN,
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
-        0x80, 0xb9, 0x1a, 0x0e, 0x00, 0x00, 0x00, // CMP      byte ptr [RCX + param_1->shift_down],0x0
+        0x80, 0xb9, _, _, _, _, 0x00,             // CMP      byte ptr [RCX + shift_down (0xe52; 0xe1a on 1.15.27)],0x0
         0x74, 0x0a,                               // JZ       +0xA
         0xf3, 0x0f, 0x10, 0x2d, _, _, _, _,       // MOVSS    XMM5,dword ptr [FLOAT_XXX]    = 0.2
         0xeb, 0x08,                               // JMP      +0x8
@@ -182,8 +187,8 @@ pub const EDITOR_CAMERA_SPEED: Aob = Aob {
 
 #[rustfmt::skip]
 pub const EDITOR_DESTRUCTOR: Aob = Aob {
-    finds: "entry of `c_game_state_vehicle_editor`'s scalar deleting destructor (`FUN_1408141b0`, vtable slot 0; object size `0x9cf8`)",
-    version: version::V1_15_27,
+    finds: "entry of `c_game_state_vehicle_editor`'s scalar deleting destructor (`FUN_140875210`, vtable slot 0; object size `0x9d30`)",
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
         0x48, 0x89, 0x5c, 0x24, 0x08,             // MOV  [RSP+0x8],RBX
         0x57,                                     // PUSH RDI
@@ -193,7 +198,7 @@ pub const EDITOR_DESTRUCTOR: Aob = Aob {
         0xe8, _, _, _, _,                         // CALL ~c_game_state_vehicle_editor
         0xf6, 0xc3, 0x01,                         // TEST BL,1
         0x74, _,                                  // JZ
-        0xba, 0xf8, 0x9c, 0x00, 0x00              // MOV  EDX,0x9cf8 (object size)
+        0xba, 0x30, 0x9d, 0x00, 0x00              // MOV  EDX,0x9d30 (object size; 0x9cf8 on 1.15.27)
     ],
 };
 
@@ -268,18 +273,19 @@ pub const SET_PAINT_COLOR: Aob = Aob {
 /// Written 2024-08-14, before the 1.12.2 update.
 #[rustfmt::skip]
 pub const PLACEMENT_SUPPORT_CHECK: Aob = Aob {
-    finds: "entry of the function that decides whether a component placement has support",
-    version: version::UNKNOWN,
+    finds: "entry of the function that decides whether a component placement has support (`FUN_140851a60`)",
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
-        0x4c, 0x8b, 0xdc,                        // MOV      R11,RSP
-        0x49, 0x89, 0x5b, 0x10,                  // MOV      qword ptr [R11 + local_res10],RBX
-        0x49, 0x89, 0x6b, 0x18,                  // MOV      qword ptr [R11 + local_res18],RBP
-        0x56,                                    // PUSH     RSI
-        0x57,                                    // PUSH     RDI
-        0x41, 0x54,                              // PUSH     R12
-        0x41, 0x56,                              // PUSH     R14
-        0x41, 0x57,                              // PUSH     R15
-        0x48, 0x81, 0xec, 0xb0, 0x00, 0x00, 0x00 // SUB      RSP,0xb0
+        // since 1.15.28 it starts by checking the target body is still in the vehicle
+        0x48, 0x89, 0x5c, 0x24, 0x18,             // MOV      qword ptr [RSP + 0x18],RBX
+        0x55, 0x56, 0x57,                         // PUSH     RBP, RSI, RDI
+        0x41, 0x56, 0x41, 0x57,                   // PUSH     R14, R15
+        0x48, 0x81, 0xec, 0xb0, 0x00, 0x00, 0x00, // SUB      RSP,0xb0
+        0x48, 0x8b, 0x05, _, _, _, _,             // MOV      RAX,[security_cookie]
+        0x48, 0x33, 0xc4,                         // XOR      RAX,RSP
+        0x48, 0x89, 0x84, 0x24, _, _, _, _,       // MOV      [RSP + 0xa8],RAX
+        0x4c, 0x8b, 0x99, _, _, _, _,             // MOV      R11,qword ptr [RCX + 0x1400]  (editor->vehicle)
+        0x4d, 0x8b, 0xf9                          // MOV      R15,R9
     ],
 };
 
@@ -330,11 +336,11 @@ pub const HIDDEN_COMPONENT_CHECK_2: Aob = Aob {
 #[rustfmt::skip]
 pub const MENU_FADE_STEP: Aob = Aob {
     finds: "the main menu's fade step (`menu_state.fade_cur++`), with the two instructions before it to make room for a patch",
-    version: version::V1_15_19,
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
         0x49, 0x8B, 0xD7,                        // MOV    RDX,R15 (unimportant) on 1.13.1+
         0xff, 0x90, 0xf0, 0x00, 0x00, 0x00,      // CALL   qword ptr [RAX + 0xf0] (unimportant)
-        0x41, 0xff, 0x85, 0xF0, 0xdc, 0x0b, 0x00 // INC    dword ptr [R13 + 0xbdcf0] on 1.15.19
+        0x41, 0xff, 0x85, _, _, _, _             // INC    dword ptr [R13 + menu::off::MENU_FADE_CUR]
     ],
 };
 
@@ -477,15 +483,15 @@ pub const LOAD_MENU_SELECTED_ENTRY: Aob = Aob {
 
 #[rustfmt::skip]
 pub const TRANSLATE: Aob = Aob {
-    finds: "entry of the translation lookup `translate(out, key)`, through its `CALL get_table` and the table count check",
-    version: version::V1_15_27,
+    finds: "entry of the translation lookup `translate(out, key)` (`FUN_14026dc10`), through its `CALL get_table` and the table count check",
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
         0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c, 0x24, 0x18,
         0x48, 0x89, 0x74, 0x24, 0x20, 0x48, 0x89, 0x4c, 0x24, 0x08, 0x57,
         0x48, 0x83, 0xec, 0x30,
         0x48, 0x8b, 0xf2, 0x48, 0x8b, 0xf9, 0x33, 0xed, 0x89, 0x6c, 0x24, 0x20, 0x8b, 0xdd,
         0xe8, _, _, _, _,                         // CALL get_table
-        0x39, 0xa8, 0x58, 0xff, 0x00, 0x00        // CMP [RAX+0xff58],EBP (count)
+        0x39, 0xa8, _, _, _, _                    // CMP [RAX+0xff70],EBP (count of translation::off::RING)
     ],
 };
 
@@ -669,10 +675,11 @@ pub const LOAD_ROM: Aob = Aob {
 
 #[rustfmt::skip]
 pub const LOAD_SAVE: Aob = Aob {
-    finds: "entry of `load_save`, which runs later in world loading than `load_rom`",
-    version: version::V1_12_7,
+    finds: "entry of `load_save` (`FUN_1407a1c20`), which runs later in world loading than `load_rom`",
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
-        _, 0x89, 0x5c, _, 0x18,                           // MOV        qword ptr [RSP + 0x18],RBX
+        _, 0x89, 0x5c, _, 0x20,                           // MOV        qword ptr [RSP + 0x20],RBX
+        _, 0x89, 0x44, _, 0x18,                           // MOV        qword ptr [RSP + 0x18],R8  (since 1.15.28)
         _, 0x89, 0x54, _, 0x10,                           // MOV        qword ptr [RSP + 0x10],RDX
         _,                                                // PUSH       _
         _,                                                // PUSH       _
@@ -749,8 +756,8 @@ pub const MERGE_CLOSE_NODES: Aob = Aob {
 
 #[rustfmt::skip]
 pub const EDITOR_ENTER: Aob = Aob {
-    finds: "entry of `c_game_state_vehicle_editor::enter(this, game, _, world)` (vtable `+0x18`)",
-    version: version::V1_15_27,
+    finds: "entry of `c_game_state_vehicle_editor::enter(this, game, _, world)` (`FUN_140833e60`, vtable `+0x18`)",
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
         0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x18,
         0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
@@ -760,14 +767,14 @@ pub const EDITOR_ENTER: Aob = Aob {
         0x44, 0x0f, 0x29, 0x40, 0x98, 0x44, 0x0f, 0x29, 0x48, 0x88,
         0x44, 0x0f, 0x29, 0x90, 0x78, 0xff, 0xff, 0xff,
         0x48, 0x8b, 0x05, _, _, _, _, 0x48, 0x33, 0xc4, 0x48, 0x89, 0x45, _,
-        0x4d, 0x8b, 0xf1, 0x4c, 0x89, 0x4c, 0x24, 0x38
+        0x4d, 0x8b, _, 0x4c, 0x89, 0x4c, 0x24, 0x38  // MOV R15,R9 (R14 on 1.15.27); MOV [RSP+0x38],R9
     ],
 };
 
 #[rustfmt::skip]
 pub const TRANSITION_UPDATE: Aob = Aob {
-    finds: "entry of `c_application_transition`'s per-frame update (`FUN_14027dfd0`, vtable slot 3), which runs the loading screen",
-    version: version::V1_15_27,
+    finds: "entry of `c_application_transition`'s per-frame update (`FUN_1402dde30`, vtable slot 5), which runs the loading screen",
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
         0x40, 0x55, 0x53, 0x56, 0x57,                   // PUSH RBP,RBX,RSI,RDI
         0x41, 0x55, 0x41, 0x56, 0x41, 0x57,             // PUSH R13,R14,R15
@@ -779,10 +786,9 @@ pub const TRANSITION_UPDATE: Aob = Aob {
         0x48, 0x89, 0x45, _,                            // MOV  [RBP-0x18],RAX
         0x49, 0x8b, 0xd8,                               // MOV  RBX,R8  (the application)
         0x48, 0x8b, 0xf9,                               // MOV  RDI,RCX (the transition)
-        0x48, 0x81, 0xc1, _, _, _, _,                   // ADD  RCX,0x5c8
-        0xe8, _, _, _, _,                               // CALL FUN_1401e4100
-        0x45, 0x33, 0xf6,                               // XOR  R14D,R14D
-        0x44, 0x38, 0xb3, _, _, _, _                    // CMP  [RBX+0x4eac],R14B (transition pending?)
+        0x48, 0x81, 0xc1, _, _, _, _,                   // ADD  RCX,0x568
+        0xe8, _, _, _, _                                // CALL FUN_140242300
+        // (1.15.28 added a call here before the pending-transition check)
     ],
 };
 
@@ -891,23 +897,24 @@ pub const SELECTION_FLIP: Aob = Aob {
     ],
 };
 
-/// In the editor's place-on-click (`FUN_1407f6c10`), the loop creating the symmetry copies:
-/// `create_component(def, pos, ..)` and then the copy of the placement matrix into it.
+/// In the editor's place-on-click, the loop creating the symmetry copies:
+/// `create_component(def, copy, ..)` and then the copy of the placement matrix into it. Since
+/// 1.15.28 each copy is described by a record in R13.
 #[rustfmt::skip]
 pub const SYMMETRY_COPY_MATRIX: Aob = Aob {
     finds: "where the editor gives a symmetry copy the placement matrix",
-    version: version::V1_15_27,
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
-        0x48, 0x8d, 0x55, _,                            // LEA    RDX,[RBP + 0x10]             (position)
-        0x48, 0x8b, 0x4d, _,                            // MOV    RCX,qword ptr [RBP + 0x30]   (definition)
+        0x49, 0x8b, 0xd5,                               // MOV    RDX,R13                      (the copy's record)
+        0x49, 0x8b, 0x4d, _,                            // MOV    RCX,qword ptr [R13 + 0x18]   (definition)
         0xe8, _, _, _, _,                               // CALL   create_component
         0x4c, 0x8b, 0xf0,                               // MOV    R14,RAX
         // the matrix copy, which the injection replaces (RSI = editor, RAX = component)
-        0x0f, 0x10, 0x86, _, _, _, _,                   // MOVUPS XMM0,[RSI + 0x14a0]
+        0x0f, 0x10, 0x86, _, _, _, _,                   // MOVUPS XMM0,[RSI + 0x14d8]
         0x0f, 0x11, 0x40, _,                            // MOVUPS [RAX + 0x30],XMM0
-        0x0f, 0x10, 0x8e, _, _, _, _,                   // MOVUPS XMM1,[RSI + 0x14b0]
+        0x0f, 0x10, 0x8e, _, _, _, _,                   // MOVUPS XMM1,[RSI + 0x14e8]
         0x0f, 0x11, 0x48, _,                            // MOVUPS [RAX + 0x40],XMM1
-        0x8b, 0x8e, _, _, _, _,                         // MOV    ECX,dword ptr [RSI + 0x14c0]
+        0x8b, 0x8e, _, _, _, _,                         // MOV    ECX,dword ptr [RSI + 0x14f8]
         0x89, 0x48, _                                   // MOV    dword ptr [RAX + 0x50],ECX
     ],
 };
@@ -1050,22 +1057,22 @@ pub const PLACEMENT_MATRIX_COPY_LEN: usize = 31;
 // ---------------------------------------------------------------------------------------
 // transform_edit
 
-/// The body of the editor's mirror-X key handler (in `FUN_1407f43b0`, at `0x1407f50ef`), which
-/// runs when the key was just pressed (`R14D == 1`) and RDI is the editor.
+/// The body of the editor's mirror-X key handler (at `0x140855e3f`), which runs when the key
+/// was just pressed (R15D, R14D on 1.15.27, is 1) and RDI is the editor.
 #[rustfmt::skip]
 pub const MIRROR_KEY_X: Aob = Aob {
     finds: "the editor's mirror X key handler",
-    version: version::V1_15_27,
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
-        0x48, 0x8b, 0x8f, _, _, _, _,                   // MOV    RCX,qword ptr [RDI + 0x1580]  (placing definition; RDI = editor)
+        0x48, 0x8b, 0x8f, _, _, _, _,                   // MOV    RCX,qword ptr [RDI + 0x15b8]  (placing definition; RDI = editor)
         0x0f, 0xb6, 0x41, _,                            // MOVZX  EAX,byte ptr [RCX + 0x40]     (its mirror bits)
-        0x41, 0x32, 0xc6,                               // XOR    AL,R14B   (R14B = 1)
+        0x41, 0x32, _,                                  // XOR    AL,R15B   (= 1; R14B on 1.15.27)
         0x0f, 0xb6, 0xc0,                               // MOVZX  EAX,AL
         0x48, 0x8b, 0x0c, 0xc1,                         // MOV    RCX,qword ptr [RCX + RAX*8]
-        0x48, 0x89, _, _, _, _, _,                      // MOV    qword ptr [RDI + 0x1580],_    (the mirrored variant)
-        0x48, 0x8d, 0x8f, _, _, _, _,                   // LEA    RCX,[RDI + 0x1588]            (placement group)
+        0x48, 0x89, _, _, _, _, _,                      // MOV    qword ptr [RDI + 0x15b8],_    (the mirrored variant)
+        0x48, 0x8d, 0x8f, _, _, _, _,                   // LEA    RCX,[RDI + 0x15c0]            (placement group)
         0x0f, 0xb6, 0x91, _, _, _, _,                   // MOVZX  EDX,byte ptr [RCX + 0x1e8]    (its mirror bits)
-        0x41, 0x32, 0xd6,                               // XOR    DL,R14B
+        0x41, 0x32, _,                                  // XOR    DL,R15B
         0xe8, _, _, _, _                                // CALL   set_mirror
     ],
 };
@@ -1077,13 +1084,13 @@ pub const MIRROR_KEY_Y: Aob = Aob {
     finds: "the editor's mirror Y key handler",
     version: version::V1_15_27,
     build: || generate_aob_pattern![
-        0x48, 0x8b, 0x8f, _, _, _, _,                   // MOV    RCX,qword ptr [RDI + 0x1580]  (placing definition; RDI = editor)
+        0x48, 0x8b, 0x8f, _, _, _, _,                   // MOV    RCX,qword ptr [RDI + 0x15b8]  (placing definition; RDI = editor)
         0x0f, 0xb6, 0x41, _,                            // MOVZX  EAX,byte ptr [RCX + 0x40]     (its mirror bits)
         0x34, 0x02,                                     // XOR    AL,0x2
         0x0f, 0xb6, 0xc0,                               // MOVZX  EAX,AL
         0x48, 0x8b, 0x0c, 0xc1,                         // MOV    RCX,qword ptr [RCX + RAX*8]
-        0x48, 0x89, _, _, _, _, _,                      // MOV    qword ptr [RDI + 0x1580],_    (the mirrored variant)
-        0x48, 0x8d, 0x8f, _, _, _, _,                   // LEA    RCX,[RDI + 0x1588]            (placement group)
+        0x48, 0x89, _, _, _, _, _,                      // MOV    qword ptr [RDI + 0x15b8],_    (the mirrored variant)
+        0x48, 0x8d, 0x8f, _, _, _, _,                   // LEA    RCX,[RDI + 0x15c0]            (placement group)
         0x0f, 0xb6, 0x91, _, _, _, _,                   // MOVZX  EDX,byte ptr [RCX + 0x1e8]    (its mirror bits)
         0x80, 0xf2, 0x02,                               // XOR    DL,0x2
         0xe8, _, _, _, _                                // CALL   set_mirror
@@ -1097,12 +1104,12 @@ pub const MIRROR_KEY_Z: Aob = Aob {
     finds: "the editor's mirror Z key handler",
     version: version::V1_15_27,
     build: || generate_aob_pattern![
-        0x48, 0x8b, 0x8f, _, _, _, _,                   // MOV    RCX,qword ptr [RDI + 0x1580]  (placing definition; RDI = editor)
+        0x48, 0x8b, 0x8f, _, _, _, _,                   // MOV    RCX,qword ptr [RDI + 0x15b8]  (placing definition; RDI = editor)
         0x0f, 0xb6, 0x41, _,                            // MOVZX  EAX,byte ptr [RCX + 0x40]     (its mirror bits)
         0x48, 0x83, 0xf0, 0x04,                         // XOR    RAX,0x4
         0x48, 0x8b, 0x04, 0xc1,                         // MOV    RAX,qword ptr [RCX + RAX*8]
-        0x48, 0x89, _, _, _, _, _,                      // MOV    qword ptr [RDI + 0x1580],_    (the mirrored variant)
-        0x48, 0x8d, 0x8f, _, _, _, _,                   // LEA    RCX,[RDI + 0x1588]            (placement group)
+        0x48, 0x89, _, _, _, _, _,                      // MOV    qword ptr [RDI + 0x15b8],_    (the mirrored variant)
+        0x48, 0x8d, 0x8f, _, _, _, _,                   // LEA    RCX,[RDI + 0x15c0]            (placement group)
         0x0f, 0xb6, 0x91, _, _, _, _,                   // MOVZX  EDX,byte ptr [RCX + 0x1e8]    (its mirror bits)
         0x80, 0xf2, 0x04,                               // XOR    DL,0x4
         0xe8, _, _, _, _                                // CALL   set_mirror
@@ -1181,13 +1188,12 @@ pub const ROTATION_STEP_COUNT: Aob = Aob {
 #[rustfmt::skip]
 pub const CTRL_CLICK_EYEDROP: Aob = Aob {
     finds: "the Ctrl+Click eyedrop's `set_placing_component(editor, component->flip_type)` call",
-    version: version::UNKNOWN,
+    version: version::V1_15_28,
     build: || generate_aob_pattern![
         0x48, 0x8b, 0x51, 0x58,      // MOV        RDX,qword ptr [RCX + 0x58]  (component is in RCX now)
         0x48, 0x8b, 0x12,            // MOV        RDX,qword ptr [RDX]
         0x48, 0x8b, 0xce,            // MOV        RCX,RSI                      (RSI = editor)
-        0xe8, _, _, _, _,            // CALL       set_placing_component
-        0x48, 0x8b, 0x4c, 0x24, 0x68 // MOV        RCX,qword ptr [RSP + 0x68]
+        0xe8, _, _, _, _             // CALL       set_placing_component
     ],
 };
 
