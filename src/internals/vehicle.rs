@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::ring::Ring;
-use super::{editor, mm_string, rtti};
+use super::{compartment, editor, mm_string, rtti};
 use crate::mem::{ok, rd, wr};
 
 /// Offsets (1.15.27).
@@ -41,12 +41,24 @@ pub mod off {
     pub const DEF_VARIANTS: usize = 0x0; // ptr[8], this definition's mirror variants, indexed by mirror bits
     pub const DEF_MIRROR: usize = 0x40; // u8, coupling mirror bits (x=1, y=2, z=4)
     pub const DEF_SURFACES: usize = 0x48; // ring<ptr surface 0x130>
+    pub const DEF_BUOY_SURFACES: usize = 0x60; // ring<ptr surface 0x130>, `<buoyancy_surfaces>`
     pub const DEF_LOGIC_NODES: usize = 0x78; // ring<logic node 0x40>
     pub const DEF_COUPLINGS: usize = 0x90; // ring<coupling 0x60>
     pub const DEF_VOXELS: usize = 0xa8; // ring<voxel 0x3c>
     pub const DEF_NAME: usize = 0x298; // mm_string, the XML "name"
     pub const DEF_TYPE: usize = 0x2ac; // i32, 6 = pipe (transmission line), 28 = paintable sign
     pub const DEF_FLAGS: usize = 0x2b8; // u32
+    pub const DEF_MASS: usize = 0x2b0; // f32 "mass" (loader FUN_140318e30)
+    pub const DEF_VOXEL_COUNT: usize = 0xb8; // u32, length of the `DEF_VOXELS` ring
+    pub const DEF_COMPARTMENT_SAMPLE: usize = 0x138; // i32x3 `compartment_sample_pos`, local voxel
+    // doors (types `TYPE_DOORS`): the opening the game seals as a wall (`FUN_1404b76d0`)
+    pub const DEF_CUSTOM_DOOR_TYPE: usize = 0xe08; // i32 `custom_door_type` (type 30): 0 frame edge, 1 frame corner, 2 panel edge, 3 panel corner, 4 controller
+    pub const DEF_DOOR_NORMAL: usize = 0xe0c; // i32x3 `door_normal`
+    pub const DEF_DOOR_SIDE: usize = 0xe18; // i32x3 `door_side`
+    pub const DEF_DOOR_UP: usize = 0xe24; // i32x3 `door_up`
+    pub const DEF_DOOR_SIDE_DIST: usize = 0xe30; // i32 `door_side_dist`
+    pub const DEF_DOOR_UP_DIST: usize = 0xe34; // i32 `door_up_dist`
+    pub const DEF_DOOR_BASE: usize = 0xe38; // i32x3 `door_base_pos`
 
     pub const SURF_POS: usize = 0x0; // i32x3
     pub const SURF_ORIENT: usize = 0xc; // i32
@@ -81,6 +93,13 @@ pub mod off {
 
 /// [`off::DEF_TYPE`] of a paintable sign.
 pub const SIGN_TYPE: i32 = 28;
+/// Definition types of the door family (`door`, `door_dock`, `door_manual`, `door_manual_sliding`,
+/// downcast slot 23).
+pub const TYPES_DOORS: [i32; 4] = [13, 29, 50, 51];
+/// Definition type of custom door pieces (`door_custom`).
+pub const TYPE_CUSTOM_DOOR: i32 = 30;
+/// Definition type of microcontrollers (`microprocessor`).
+pub const TYPE_MICROPROCESSOR: i32 = 37;
 /// [`off::DEF_FLAGS`] bit of the plain Paintable Sign: no lit layer.
 pub const DEF_FLAG_NO_LIT: u32 = 0x40_0000;
 /// Pixels in one layer of a sign (9 x 9).
@@ -88,6 +107,8 @@ pub const SIGN_PIXELS: u32 = 81;
 
 /// Longest name we'll copy out of a definition.
 const MAX_NAME: u32 = 256;
+/// More buoyancy surfaces than a microcontroller can have (6 per cell of a 32×32 one, and more).
+const MAX_OWN_SURFACES: u32 = 16_384;
 
 /// The start of every component, for code the game calls with a component pointer.
 #[memory_layout::memory_layout]
@@ -97,6 +118,19 @@ pub struct ComponentBase {
     pub matrix: [i32; 9],
     #[field_offset(0x58)]
     pub flip_type: *mut (),
+}
+
+/// A `surfaces` / `buoyancy_surfaces` record.
+unsafe fn read_surf(s: usize) -> Surf {
+    let basis: M3 = rd(s + off::SURF_BASIS);
+    Surf {
+        pos: rd(s + off::SURF_POS),
+        orient: rd(s + off::SURF_ORIENT),
+        normal_basis: [basis[3], basis[4], basis[5]],
+        basis,
+        shape: rd(s + off::SURF_SHAPE),
+        trans: rd(s + off::SURF_TRANS),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -153,6 +187,9 @@ pub struct Surf {
     pub pos: V3,
     pub orient: i32,
     pub normal_basis: V3,
+    /// the surface's basis (row-major), built from its orientation and rotation; row 1 is the
+    /// face normal
+    pub basis: M3,
     pub shape: i32,
     pub trans: i32,
 }
@@ -182,6 +219,26 @@ pub struct DefInfo {
     pub nodes: Vec<Node>,
     pub couplings: Vec<Coupling>,
     pub voxels: Vec<V3>,
+    /// `<buoyancy_surfaces>`: the walls compartments are built from (see `compartment`)
+    pub buoy: Vec<Surf>,
+    /// `compartment_sample_pos`: the local voxel that decides which compartment the part is in
+    pub sample: V3,
+    /// a door's opening, in local space (door family only)
+    pub door: Option<DoorRect>,
+    /// `custom_door_type` (custom door pieces only)
+    pub custom_door: Option<i32>,
+}
+
+/// The rectangle a door closes: cells `base + i·side + j·up`, `i` in `0..=side_dist`, `j` in
+/// `0..=up_dist`, sealed toward `normal`. Local space, before mirroring.
+#[derive(Debug, Clone, Copy)]
+pub struct DoorRect {
+    pub normal: V3,
+    pub side: V3,
+    pub up: V3,
+    pub side_dist: i32,
+    pub up_dist: i32,
+    pub base: V3,
 }
 
 impl DefInfo {
@@ -200,7 +257,23 @@ impl DefInfo {
             nodes: vec![],
             couplings: vec![],
             voxels: vec![],
+            buoy: vec![],
+            sample: rd(def + off::DEF_COMPARTMENT_SAMPLE),
+            door: None,
+            custom_door: None,
         };
+        if TYPES_DOORS.contains(&info.ty) {
+            info.door = Some(DoorRect {
+                normal: rd(def + off::DEF_DOOR_NORMAL),
+                side: rd(def + off::DEF_DOOR_SIDE),
+                up: rd(def + off::DEF_DOOR_UP),
+                side_dist: rd(def + off::DEF_DOOR_SIDE_DIST),
+                up_dist: rd(def + off::DEF_DOOR_UP_DIST),
+                base: rd(def + off::DEF_DOOR_BASE),
+            });
+        } else if info.ty == TYPE_CUSTOM_DOOR {
+            info.custom_door = Some(rd(def + off::DEF_CUSTOM_DOOR_TYPE));
+        }
 
         let ring = Ring::at(def + off::DEF_SURFACES)?;
         for i in 0..ring.len() {
@@ -208,14 +281,13 @@ impl DefInfo {
             if !ok(s) {
                 return None;
             }
-            let basis: M3 = rd(s + off::SURF_BASIS);
-            info.surfs.push(Surf {
-                pos: rd(s + off::SURF_POS),
-                orient: rd(s + off::SURF_ORIENT),
-                normal_basis: [basis[3], basis[4], basis[5]],
-                shape: rd(s + off::SURF_SHAPE),
-                trans: rd(s + off::SURF_TRANS),
-            });
+            info.surfs.push(read_surf(s));
+        }
+
+        // same record as `<surfaces>` (both read by `FUN_140903ad0`); optional, so a bad entry
+        // is skipped rather than failing the definition
+        if let Some(ring) = Ring::at(def + off::DEF_BUOY_SURFACES) {
+            info.buoy = ring.ptrs().filter(|&s| ok(s)).map(|s| read_surf(s)).collect();
         }
 
         let ring = Ring::at(def + off::DEF_LOGIC_NODES)?;
@@ -270,9 +342,17 @@ pub struct Comp {
     pub pos: V3,
     pub m: M3,
     pub def: Arc<DefInfo>,
+    /// a microcontroller's buoyancy surfaces, which it keeps itself (its size varies); the
+    /// game uses them instead of the definition's
+    pub own_buoy: Option<Vec<Surf>>,
 }
 
 impl Comp {
+    /// The buoyancy surfaces the game builds compartments from for this component.
+    pub fn buoy(&self) -> &[Surf] {
+        self.own_buoy.as_deref().unwrap_or(&self.def.buoy)
+    }
+
     pub fn voxel(&self, local: V3) -> V3 {
         add(xform(&self.m, local), self.pos)
     }
@@ -328,6 +408,17 @@ impl BodySnap {
             q[0] * w[0] + q[1] * w[4] + q[2] * w[8] + w[12],
             q[0] * w[1] + q[1] * w[5] + q[2] * w[9] + w[13],
             q[0] * w[2] + q[1] * w[6] + q[2] * w[10] + w[14],
+        ]
+    }
+
+    /// Body voxel space -> vehicle space (m), without the vehicle's place in the world.
+    pub fn to_vehicle(&self, v: [f64; 3]) -> [f64; 3] {
+        let b = &self.body_tf;
+        let p = [v[0] * 0.25, v[1] * 0.25, v[2] * 0.25];
+        [
+            p[0] * f64::from(b[0]) + p[1] * f64::from(b[4]) + p[2] * f64::from(b[8]) + f64::from(b[12]),
+            p[0] * f64::from(b[1]) + p[1] * f64::from(b[5]) + p[2] * f64::from(b[9]) + f64::from(b[13]),
+            p[0] * f64::from(b[2]) + p[1] * f64::from(b[6]) + p[2] * f64::from(b[10]) + f64::from(b[14]),
         ]
     }
 
@@ -426,7 +517,12 @@ pub unsafe fn read_bodies(editor: usize, defs: &mut HashMap<usize, Option<Arc<De
                 else {
                     continue;
                 };
-                let comp = Comp { addr: c, pos: rd(c + off::COMP_POS), m: rd(c + off::COMP_MAT), def };
+                let own_buoy = (def.ty == TYPE_MICROPROCESSOR).then(|| {
+                    Ring::at(c + microprocessor::COMP_BUOY_SURFACES)
+                        .filter(|r| r.len() <= MAX_OWN_SURFACES)
+                        .map_or_else(Vec::new, |r| r.ptrs().filter(|&s| ok(s)).map(|s| read_surf(s)).collect())
+                });
+                let comp = Comp { addr: c, pos: rd(c + off::COMP_POS), m: rd(c + off::COMP_MAT), def, own_buoy };
                 let ci = snap.comps.len();
                 for &v in &comp.def.voxels {
                     snap.vox.entry(comp.voxel(v)).or_insert(ci);
@@ -546,6 +642,239 @@ pub unsafe fn live_components(editor: usize) -> HashSet<usize> {
 }
 
 // ---------------------------------------------------------------------------------------
+
+/// Microcontroller fields (`c_scene_vehicle_component_microprocessor`).
+pub mod microprocessor {
+    pub const CLASS: &str = "c_scene_vehicle_component_microprocessor";
+    pub const COMP_WIDTH: usize = 0x188; // i32
+    pub const COMP_LENGTH: usize = 0x18c; // i32
+    /// ring<ptr surface>: its buoyancy surfaces, used instead of the definition's
+    /// (`FUN_140486db0`, through downcast slot 36)
+    pub const COMP_BUOY_SURFACES: usize = 0x300;
+}
+
+/// Fluid parts (`c_scene_vehicle_component_water`). The tanks' property panel (slot 67,
+/// `FUN_1403fafc0`) binds the fluid selector to `COMP_FLUID` and the "%" fill slider (stored as
+/// a fraction) to `COMP_FILL`. Slot 3 of the `water` vtable sets the tanks'
+/// contents' capacity (`+0x5a0`, the fluid volume at `+0x598`) to voxels × 0.015625 × 100.
+pub mod water {
+    pub const CLASS: &str = "c_scene_vehicle_component_water";
+    pub const DEF_TYPE: usize = 0xecc; // i32 `water_component_type`
+    pub const TYPE_TANK: i32 = 8; // fluid tanks
+    pub const TYPE_GAS_TANK: i32 = 20; // compressed gas tanks
+    pub const TYPE_SPAWNER: i32 = 7; // fluid spawner: fills the compartment it opens into
+    pub const COMP_FLUID: usize = 0x588; // i32 fluid id (see `FLUID_NAMES`)
+    pub const COMP_FILL: usize = 0x590; // f32 0..1, the panel's "%" slider
+    pub const LITRES_PER_VOXEL: f32 = 0.015625 * 100.0;
+    /// Mass of a litre of any fluid in a tank or pipe (measured in game, not traced in the code).
+    pub const MASS_PER_LITRE: f32 = 0.1;
+    /// Mass of a litre of fluid in a compartment (measured in game, not traced in the code).
+    pub const COMPARTMENT_MASS_PER_LITRE: f32 = 0.2;
+
+    /// Fluid ids, in the order of a fluid volume's 13 amounts.
+    pub const FLUID_NAMES: [&str; 13] = [
+        "Fresh Water",
+        "Diesel",
+        "Jet Fuel",
+        "Air",
+        "Carbon Dioxide",
+        "Oil",
+        "Seawater",
+        "Steam",
+        "Slurry",
+        "Slurry (Saturated)",
+        "Oxygen",
+        "Nitrogen",
+        "Hydrogen",
+    ];
+
+    /// The fluids `FUN_1402edaf0` counts as liquid: water, diesel, jet fuel, oil, seawater and
+    /// both slurries. The rest are gases (`FUN_1402edb70`).
+    #[must_use]
+    pub fn is_liquid(fluid: i32) -> bool {
+        matches!(fluid, 0 | 1 | 2 | 5 | 6 | 8 | 9)
+    }
+}
+
+/// Electric parts (`c_scene_vehicle_component_electric`, panel `FUN_1404048f0`).
+pub mod electric {
+    pub const CLASS: &str = "c_scene_vehicle_component_electric";
+    pub const DEF_TYPE: usize = 0x1420; // i32 `electric_type`
+    pub const TYPE_BATTERY: i32 = 2;
+    pub const DEF_CAPACITY: usize = 0x1424; // f32 `electric_charge_capacity`
+    pub const COMP_CHARGE: usize = 0x2a8; // f32 0..1, the panel's "Charge Level" slider
+}
+
+/// What a resource part holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Resource {
+    /// A fluid id (see [`water::FLUID_NAMES`]).
+    Fluid(i32),
+    Electric,
+}
+
+/// A tank or battery, as the vehicle is set up in the editor.
+#[derive(Debug, Clone)]
+pub struct ResourcePart {
+    /// definition name, then the custom name if there is one
+    pub name: String,
+    pub resource: Resource,
+    /// litres, charge units or fuel units
+    pub capacity: f32,
+    /// fraction of `capacity` it is set to start with (0..1)
+    pub fill: f32,
+    /// a gas set in a liquid tank, which the game fills to only 1/60 at spawn
+    pub gas_in_liquid_tank: bool,
+    /// a fluid spawner: what its compartment is (`capacity` is the compartment's when sealed)
+    pub compartment: Option<Room>,
+}
+
+/// The compartment a fluid spawner fills (see [`super::compartment`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Room {
+    /// `body` and the compartment's lowest voxel tell compartments apart (two spawners can
+    /// share one)
+    Sealed { body: usize, first: V3 },
+    /// open to the outside, so nothing stays in it
+    Open,
+    /// its sample voxel is a solid block, or outside the body: no compartment
+    None,
+    /// too big to work out
+    TooBig,
+}
+
+/// Voxels a compartment may have before working it out is given up.
+const MAX_ROOM_VOXELS: usize = 500_000;
+
+/// The vehicle in the editor, summed up.
+#[derive(Debug, Clone, Default)]
+pub struct VehicleStats {
+    pub bodies: usize,
+    pub components: usize,
+    /// sum of every component's mass, as the game gives it: virtual slot 83 (`+0x298`), which
+    /// every class leaves as the definition's `mass` (`FUN_14032b420`) except microcontrollers
+    /// (`FUN_1403960b0`: width × length). The game sums it per body into `body+0x72c`
+    /// (`FUN_1404c0af0`).
+    pub dry_mass: f64,
+    /// mass of the solid rocket fuel at its set fill (see [`rocket::FUEL_MASS_PER_VOXEL`])
+    pub rocket_fuel_mass: f64,
+    /// vehicle-space bounds of the voxel centres, metres: (min, max)
+    pub bounds: Option<([f64; 3], [f64; 3])>,
+    pub resources: Vec<ResourcePart>,
+}
+
+/// Name for a component in lists: its definition's name and custom name.
+unsafe fn part_name(comp: &Comp) -> String {
+    match custom_name(comp.addr, MAX_NAME).filter(|n| !n.trim().is_empty()) {
+        Some(custom) => format!("{} \"{custom}\"", comp.def.name),
+        None => comp.def.name.clone(),
+    }
+}
+
+/// Sums up the editor's vehicle. `classes` caches class names by vtable (kept by the caller,
+/// like `defs`).
+pub unsafe fn read_stats(
+    editor: usize,
+    defs: &mut HashMap<usize, Option<Arc<DefInfo>>>,
+    classes: &mut HashMap<usize, Option<String>>,
+) -> VehicleStats {
+    let bodies = read_bodies(editor, defs);
+    let mut stats = VehicleStats { bodies: bodies.len(), ..VehicleStats::default() };
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    // built for a body the first time one of its spawners needs it
+    let mut face_maps: HashMap<usize, compartment::FaceMap> = HashMap::new();
+    for (bi, body) in bodies.iter().enumerate() {
+        for v in body.vox.keys() {
+            let p = body.to_vehicle([f64::from(v[0]), f64::from(v[1]), f64::from(v[2])]);
+            for i in 0..3 {
+                lo[i] = lo[i].min(p[i]);
+                hi[i] = hi[i].max(p[i]);
+            }
+        }
+        for comp in &body.comps {
+            stats.components += 1;
+            let vtable: usize = rd(comp.addr);
+            let class = classes.entry(vtable).or_insert_with(|| rtti::rtti_name(comp.addr).map(|n| rtti::demangle(&n))).clone();
+            let def: usize = rd(comp.addr + off::COMP_DEF);
+            if !ok(def) {
+                continue;
+            }
+            let mass = if class.as_deref() == Some(microprocessor::CLASS) {
+                let (w, l): (i32, i32) = (rd(comp.addr + microprocessor::COMP_WIDTH), rd(comp.addr + microprocessor::COMP_LENGTH));
+                f64::from(w.saturating_mul(l).max(0))
+            } else {
+                f64::from(rd::<f32>(def + off::DEF_MASS))
+            };
+            if mass.is_finite() {
+                stats.dry_mass += mass;
+            }
+            let voxels = rd::<u32>(def + off::DEF_VOXEL_COUNT);
+            #[allow(clippy::cast_precision_loss)]
+            let voxels_f = voxels as f32;
+            let part = match class.as_deref() {
+                Some(water::CLASS) => {
+                    let ty: i32 = rd(def + water::DEF_TYPE);
+                    if ty != water::TYPE_TANK && ty != water::TYPE_GAS_TANK && ty != water::TYPE_SPAWNER {
+                        continue;
+                    }
+                    let fluid: i32 = rd(comp.addr + water::COMP_FLUID);
+                    let (compartment, capacity) = if ty == water::TYPE_SPAWNER {
+                        let map = face_maps.entry(bi).or_insert_with(|| compartment::FaceMap::build(body));
+                        let start = comp.voxel(comp.def.sample);
+                        match compartment::fill(map, start, 0, MAX_ROOM_VOXELS) {
+                            compartment::Fill::Sealed { litres, cells } => {
+                                let first = cells.iter().min().copied().unwrap_or(start);
+                                #[allow(clippy::cast_possible_truncation)]
+                                (Some(Room::Sealed { body: bi, first }), litres as f32)
+                            },
+                            compartment::Fill::Open { .. } => (Some(Room::Open), 0.0),
+                            compartment::Fill::TooBig => (Some(Room::TooBig), 0.0),
+                            compartment::Fill::Solid | compartment::Fill::Outside => (Some(Room::None), 0.0),
+                        }
+                    } else {
+                        (None, voxels_f * water::LITRES_PER_VOXEL)
+                    };
+                    ResourcePart {
+                        name: part_name(comp),
+                        resource: Resource::Fluid(fluid),
+                        capacity,
+                        fill: rd(comp.addr + water::COMP_FILL),
+                        gas_in_liquid_tank: ty == water::TYPE_TANK && !water::is_liquid(fluid),
+                        compartment,
+                    }
+                },
+                Some(electric::CLASS) => {
+                    if rd::<i32>(def + electric::DEF_TYPE) != electric::TYPE_BATTERY {
+                        continue;
+                    }
+                    ResourcePart {
+                        name: part_name(comp),
+                        resource: Resource::Electric,
+                        capacity: rd(def + electric::DEF_CAPACITY),
+                        fill: rd(comp.addr + electric::COMP_CHARGE),
+                        gas_in_liquid_tank: false,
+                        compartment: None,
+                    }
+                },
+                Some(rocket::CLASS) => {
+                    let factor: f32 = rd(comp.addr + rocket::COMP_FUEL_FACTOR);
+                    if factor.is_finite() {
+                        stats.rocket_fuel_mass += f64::from(factor * voxels_f * rocket::FUEL_MASS_PER_VOXEL);
+                    }
+                    continue;
+                },
+                _ => continue,
+            };
+            if part.capacity.is_finite() && part.fill.is_finite() {
+                stats.resources.push(part);
+            }
+        }
+    }
+    if lo[0].is_finite() {
+        stats.bounds = Some((lo, hi));
+    }
+    stats
+}
 
 /// Advanced radar fields (`c_scene_vehicle_component_radar`, tick `FUN_1403bc5e0`
 pub mod radar {

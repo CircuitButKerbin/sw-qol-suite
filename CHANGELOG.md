@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 ## [Unreleased]
 
 ### Added
+- Vehicle Properties window (Properties, beside Load/Import File in Editor Tools): dry and wet mass, size in blocks, and a Resources section listing the capacity and set fill of every tank, battery and fluid spawner. A fluid spawner's compartment is worked out the way the game builds compartments.
+- Compartment overlay (Alt+C, or its checkbox under Overlays): outlines the compartment the camera is in, with its capacity, and marks the holes that keep it from sealing. Doors (hatches, sliding doors and custom doors) count as closed, as the game builds them, and are outlined in orange; stretched or skewed parts lose the walls the game drops for them.
 - Copy and Paste in the component properties window: copies a component's settings and pastes them into another component of the same type. Unbound keys for both can be set in Keybinds.
 - Preference "Show Percentages as Decimals": component property sliders that show a percentage (`100%`) can show the fraction the game stores (`1.00`) instead.
 - Keybinds window (General tab): every key the suite listens for can be changed or unbound. Saved under `[keybinds]` with Save Config.

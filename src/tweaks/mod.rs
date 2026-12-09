@@ -41,6 +41,7 @@ pub mod settings;
 pub mod mirror_fix;
 pub mod transform_edit;
 pub mod vehicle_file;
+pub mod vehicle_properties;
 
 /// Milliseconds since the system started (`GetTickCount64`): a cheap clock for "did this hook
 /// run recently".
@@ -56,6 +57,9 @@ pub static OVERLAY_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomi
 /// [`OVERLAY_WANTS_INPUT`] for the sign paint window (each window keeps its own, so one doesn't
 /// clear the other's).
 pub static SIGN_PAINT_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`OVERLAY_WANTS_INPUT`] for the vehicle properties window.
+pub static VEHICLE_PROPERTIES_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Preference: show the game's percentage sliders (grip `100%`) as the decimal they store
 /// (`1.00`). Set by `lib.rs` every frame from the preferences.

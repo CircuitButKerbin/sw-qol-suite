@@ -108,6 +108,7 @@ unsafe fn draw_ghost(frame: &mut Frame) -> Option<Vec<String>> {
         pos: rd(editor + editor::off::ED_PLACE_POS),
         m: rd(editor + editor::off::ED_PLACE_MAT),
         def,
+        own_buoy: None,
     };
 
     // occupied voxels (gaps show up when stretched)

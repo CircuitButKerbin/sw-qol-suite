@@ -210,6 +210,7 @@ impl Tweak for VehicleFileTweak {
         if ui.is_item_hovered_with_flags(hudhook::imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
             ui.tooltip_text(tr("Loads a vehicle .xml from anywhere on disk into the selection tool."));
         }
+        super::vehicle_properties::button(ui);
 
         if editor.is_none() {
             ui.text_disabled(tr("Open a workbench to use these."));
