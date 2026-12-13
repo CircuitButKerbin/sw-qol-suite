@@ -3,7 +3,7 @@
 
 use crate::mem::{ok, rd};
 
-/// Offsets into the editor (1.15.28; the `FUN_…` names in comments are 1.15.27 ones).
+/// Offsets into the editor (1.15.32, unchanged from 1.15.28; the `FUN_…` names in comments are 1.15.27 ones).
 pub mod off {
     pub const ED_CTX: usize = 0x8; // ptr, the context the game passes to mesh/geometry builders
     pub const ED_CAM_POS: usize = 0xe0; // f64x3   (camera object at +0x78, its +0x68)

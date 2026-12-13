@@ -3,7 +3,7 @@
 
 use crate::mem::rd;
 
-/// Offsets (1.15.28; the `FUN_…` names are 1.15.27 ones, the call offsets did not change).
+/// Offsets (1.15.32, unchanged from 1.15.28; the `FUN_…` names are 1.15.27 ones, the call offsets did not change).
 pub mod off {
     // the table
     pub const RING: usize = 0xff60; // ring<entry> (0xff48 on 1.15.27)

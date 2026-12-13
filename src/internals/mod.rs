@@ -2,7 +2,8 @@
 //! structures are laid out (everything else). Tweaks decide what to do; the modules here know
 //! how the game is built, so a game update is fixed here.
 //!
-//! Offsets are for 1.15.28 unless a module says otherwise.
+//! Offsets are for 1.15.32 unless a module says otherwise. Checked against 1.15.28/29 (2026-12-13):
+//! only the solid rocket's moved (the sound object components embed grew).
 
 pub mod aob;
 pub mod crash_report;
