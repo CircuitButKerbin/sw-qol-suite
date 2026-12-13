@@ -16,7 +16,8 @@ use super::ring::Ring;
 use super::{editor, mm_string, rtti};
 use crate::mem::{ok, rd, wr};
 
-/// Offsets (1.15.28). The body lost 0x58 bytes below `0x250` in 1.15.28 (vehicle sync rework):
+/// Offsets (1.15.32; component fields past an embedded sound object moved in 1.15.32, see
+/// [`rocket`]). The body lost 0x58 bytes below `0x250` in 1.15.28 (vehicle sync rework):
 /// every `BODY_*` moved by -0x58 from 1.15.27.
 pub mod off {
     // body
@@ -579,8 +580,8 @@ pub mod radar {
 pub mod rocket {
     pub const CLASS: &str = "c_scene_vehicle_component_solid_rocket";
     pub const COMP_DEF: usize = 0x58;
-    pub const COMP_BURN_RATE: usize = 0x5ac; // f32 0.01..1 ("burn_rate"); 0x7a4 on 1.15.27
-    pub const COMP_FUEL_FACTOR: usize = 0x5b0; // f32 0.01..1 ("fuel_factor"); 0x7a8 on 1.15.27
+    pub const COMP_BURN_RATE: usize = 0x5dc; // f32 0.01..1 ("burn_rate"); 0x5ac on 1.15.28, 0x7a4 on 1.15.27
+    pub const COMP_FUEL_FACTOR: usize = 0x5e0; // f32 0.01..1 ("fuel_factor"); 0x5b0 on 1.15.28, 0x7a8 on 1.15.27
     pub const DEF_MASS: usize = 0x2b0; // f32 "mass"
     pub const DEF_VOXELS: usize = 0xb8; // u32 voxel count
     /// Every rocket part pushes itself down by `10 × fuel_factor × voxels × remaining/capacity`
