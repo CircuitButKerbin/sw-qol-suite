@@ -10,6 +10,8 @@ split by what it knows:
 | `src/mem.rs` | Raw memory access and calling game functions. Nothing game-specific. |
 | `src/stack.rs` | Walking another thread's stack. Nothing game-specific. |
 | `src/unload.rs` | What an eject has to wait for before the DLL can be freed. |
+| `src/log.rs` | The log files in the game's folder: `swQolSuite.log` (start-up steps, load failures, hudhook's `tracing` errors, for when there is no overlay to show them) and, when the user creates it, `swqol-opengl-debug.txt`. Nothing game-specific. |
+| `src/gl_diag.rs` | The overlay's OpenGL diagnostics: whether its shaders compile, the state the game leaves at swap time. Only with `swqol-opengl-debug.txt`. Nothing game-specific. |
 | `src/overlay.rs` | Drawing over the 3D view: `Camera` (projection), `Painter`, colours. Knows nothing about the editor or where the camera comes from. |
 
 Overlays drawn over the vehicle editor are `Layer`s in `src/tweaks/editor_overlay/`, one module

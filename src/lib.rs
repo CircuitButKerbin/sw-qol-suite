@@ -5,8 +5,10 @@
 pub mod clipboard;
 pub mod crash_notes;
 pub mod fonts;
+pub mod gl_diag;
 pub mod i18n;
 pub mod internals;
+pub mod log;
 pub mod mem;
 pub mod overlay;
 #[cfg(swqols_private)]
@@ -20,6 +22,7 @@ pub mod tweaks;
 pub mod unload;
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use figment::providers::{Format, Toml};
 use figment::Figment;
@@ -81,31 +84,70 @@ pub unsafe extern "system" fn DllMain(
     if reason == DLL_PROCESS_ATTACH {
         trace!("DllMain()");
         std::thread::spawn(move || {
-            // alloc_console().unwrap();
-
-            println!("Spawned thread");
-
-            std::panic::set_hook(Box::new(|panic_info| {
-                if let Some(str) = panic_info.payload().downcast_ref::<&str>() {
-                    println!("panic occurred: {str:?}");
-                } else {
-                    println!("panic occurred");
-                }
-            }));
-
-            if let Err(e) = Hudhook::builder()
-                .with::<ImguiOpenGl3Hooks>(MainHud::new())
-                .with_hmodule(hmodule)
-                .build()
-                .apply()
-            {
-                error!("Couldn't apply hooks: {e:?}");
-                // this thread is still in the DLL: see `eject_and_exit_thread`
-                unload::eject_and_exit_thread();
-            }
+            log::init();
+            run(hmodule, MainHud::new());
         });
     }
     TRUE
+}
+
+/// The init thread: installs the overlay (hudhook) with the tweaks `hud` was built with.
+fn run(hmodule: HINSTANCE, hud: MainHud) {
+    std::panic::set_hook(Box::new(|panic_info| {
+        log::line(&format!("panic: {panic_info}"));
+    }));
+
+    for (what, errors) in hud.errors.iter().sorted_by_key(|(what, _)| what.as_str()) {
+        for e in errors {
+            log::line(&format!("{what} failed to load: {e:#}"));
+        }
+    }
+    log_swap_buffers();
+
+    if let Err(e) = Hudhook::builder().with::<ImguiOpenGl3Hooks>(hud).with_hmodule(hmodule).build().apply() {
+        error!("Couldn't apply hooks: {e:?}");
+        // this thread is still in the DLL: see `eject_and_exit_thread`
+        unload::eject_and_exit_thread();
+    } else {
+        log::line("Overlay hooks installed; waiting for the game to draw a frame");
+        let watch = unload::spawn("swqols-frame-watch", || {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            let frames = FRAMES.load(Ordering::Acquire);
+            if frames == 0 {
+                log::line(
+                    "No frame drawn by the overlay after 10 s: the game's SwapBuffers doesn't reach the hooked \
+                     opengl32 wglSwapBuffers",
+                );
+            } else {
+                log::line(&format!("{frames} overlay frames drawn in the first 10 s"));
+            }
+        });
+        if let Err(e) = watch {
+            log::line(&format!("couldn't start the frame watch: {e}"));
+        }
+    }
+}
+
+/// How many frames the overlay has drawn (see [`MainHud::render`]).
+static FRAMES: AtomicU32 = AtomicU32::new(0);
+
+/// Logs where the overlay's hook and the function the game calls are. The game calls
+/// `gdi32!SwapBuffers`, and hudhook hooks `opengl32!wglSwapBuffers`, which `SwapBuffers` is
+/// expected to call: on a Wine whose OpenGL works differently it may not.
+fn log_swap_buffers() {
+    use windows::core::s;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+
+    for (module, function) in [(s!("opengl32.dll"), s!("wglSwapBuffers")), (s!("gdi32.dll"), s!("SwapBuffers"))] {
+        // SAFETY: the names are NUL-terminated literals.
+        let addr = unsafe { GetModuleHandleA(module).ok().and_then(|m| GetProcAddress(m, function)) };
+        // SAFETY: as above.
+        let name = unsafe { format!("{}!{}", module.display(), function.display()) };
+        match addr {
+            Some(addr) => log::line(&format!("{name} is at {}", log::describe(addr as usize))),
+            None => log::line(&format!("{name} not found")),
+        }
+    }
 }
 
 // Pins which DLL `WaitOnAddress`, `WakeByAddressAll` and `WakeByAddressSingle` (used by std's
@@ -606,6 +648,7 @@ fn render_credits(ui: &Ui, open: &mut bool) {
 
 impl ImguiRenderLoop for MainHud {
     fn initialize<'a>(&'a mut self, ctx: &mut imgui::Context, _render_context: &'a mut dyn RenderContext) {
+        gl_diag::log_context();
         clipboard::install(ctx);
         let cjk = self.preferences.cjk_font || i18n::uses_cjk(&self.language);
         if let Err(e) = fonts::setup(ctx, cjk) {
@@ -623,6 +666,10 @@ impl ImguiRenderLoop for MainHud {
 
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, ui: &mut Ui) {
+        let frame = FRAMES.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        if frame <= 3 || frame == 300 {
+            gl_diag::log_frame_state(frame, ui.io().display_size);
+        }
         if ui.is_key_pressed_no_repeat(Key::GraveAccent) {
             self.show = !self.show;
         }

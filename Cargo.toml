@@ -57,3 +57,7 @@ png = "0.17"
 # Stop the game's other threads while a detour is put in or taken out (`src/suspend.rs`).
 # Off by default
 suspend-on-patch = []
+
+# hudhook 0.7.1 with fixes to its OpenGL 3 renderer: see vendor/hudhook/PATCHES.md
+[patch.crates-io]
+hudhook = { path = "vendor/hudhook" }
