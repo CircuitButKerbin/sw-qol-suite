@@ -3,7 +3,6 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-use hudhook::inject::Process;
 use winapi::shared::minwindef::{DWORD, FALSE};
 use winapi::shared::winerror::ERROR_BAD_LENGTH;
 use winapi::um::errhandlingapi::GetLastError;
@@ -15,6 +14,7 @@ use winapi::um::tlhelp32::{
 use winapi::um::winuser::{MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND};
 
 mod dll_version;
+mod inject;
 
 const GAME_EXE: &str = "stormworks64.exe";
 
@@ -43,11 +43,12 @@ fn main() {
         return;
     }
 
+    let pid = find_process(GAME_EXE).unwrap_or_else(|| panic!("Couldn't find {GAME_EXE}: start the game first"));
     println!("Injecting DLL @ {dll_path:?}");
-    Process::by_name(GAME_EXE)
-        .expect("Failed to find stormworks64.exe")
-        .inject(dll_path)
-        .expect("Failed to inject DLL");
+    if let Err(e) = inject::inject(pid, &dll_path) {
+        panic!("Failed to inject DLL: {e}");
+    }
+    println!("Injected");
 }
 
 /// The best of the suite's DLLs in `dir`: see [`dll_version`] for the order.
@@ -133,23 +134,38 @@ fn find_process(name: &str) -> Option<DWORD> {
 
 /// The names of the suite's DLLs loaded in process `pid` (none if its modules can't be listed).
 fn loaded_suite_dlls(pid: DWORD) -> Vec<String> {
-    let mut found = Vec::new();
-    let Some(snapshot) = Snapshot::new(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) else {
+    let Some(modules) = modules(pid) else {
         println!("Couldn't list the game's modules, so can't tell whether swQolSuite is already injected");
-        return found;
+        return Vec::new();
     };
+    modules.into_iter().map(|m| m.name).filter(|name| dll_version::is_suite_dll(name)).collect()
+}
+
+/// A module loaded in some process.
+struct Module {
+    /// File name, e.g. `kernel32.dll`
+    name: String,
+    base: usize,
+    size: usize,
+}
+
+/// The modules loaded in process `pid`, or `None` if they can't be listed.
+fn modules(pid: DWORD) -> Option<Vec<Module>> {
+    let snapshot = Snapshot::new(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)?;
+    let mut found = Vec::new();
     // SAFETY: the entry is plain data, and `dwSize` is set as the API requires.
     unsafe {
         let mut entry: MODULEENTRY32W = std::mem::zeroed();
         entry.dwSize = std::mem::size_of::<MODULEENTRY32W>() as DWORD;
         let mut more = Module32FirstW(snapshot.0, &mut entry);
         while more != FALSE {
-            let name = from_wide(&entry.szModule);
-            if dll_version::is_suite_dll(&name) {
-                found.push(name);
-            }
+            found.push(Module {
+                name: from_wide(&entry.szModule),
+                base: entry.modBaseAddr as usize,
+                size: entry.modBaseSize as usize,
+            });
             more = Module32NextW(snapshot.0, &mut entry);
         }
     }
-    found
+    Some(found)
 }
