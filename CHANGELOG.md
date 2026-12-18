@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+- `swQolSuite.log` to log information if the mod rendering is broken. (OpenGL debugging is enabled by creating an `swqol-opengl-debug.txt` in the game root.)
+
+### Changed
+- Updated for Stormworks v1.15.32 and v1.15.33 (Map Lag Tweak failed to load on v1.15.33).
+
+### Fixed
+- The injector crashing the game on launch on macOS (Wine).
+- The menu not appearing on macOS (WineMetalGL): the overlay's shaders were handed to OpenGL with a stray character at the end.
+- The SRB Performance window showing wrong values on v1.15.32.
+
 ## [0.4.3-rc.1]
 
 ### Added

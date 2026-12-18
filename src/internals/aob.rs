@@ -16,6 +16,8 @@ use memory_rs::internal::memory_region::MemoryRegion;
 /// (the Steam depot and manifest ids pin the exact executable). `unknown` stands in for
 /// whatever wasn't recorded.
 pub mod version {
+    pub const V1_15_33: &str = "1.15.33-steam.573091.1574296406326190892";
+    pub const V1_15_32: &str = "1.15.32-steam.573091.2427861297168578550";
     pub const V1_15_28: &str = "1.15.28-steam.573091.4213864598073826592";
     pub const V1_15_27: &str = "1.15.27-steam.573091.2886217880485175209";
     pub const V1_15_19: &str = "1.15.19-steam.unknown.unknown";
@@ -584,15 +586,18 @@ pub const IMAGE_DRAW: Aob = Aob {
 // ---------------------------------------------------------------------------------------
 // map_lag
 
-/// Written 2024-08-14, before the 1.12.2 update.
+/// Written 2024-08-14, before the 1.12.2 update. Lengthened for 1.15.33, whose miniaudio has a
+/// `Sleep(10)` too (`0x1401b8d44`, followed by `MOV RCX,[RDI+0xc38]`); the map screen's is
+/// followed by its function's epilogue.
 #[rustfmt::skip]
 pub const MAP_SLEEP: Aob = Aob {
     finds: "the `Sleep(10)` call that slows the map screen down",
-    version: version::UNKNOWN,
+    version: version::V1_15_33,
     build: || generate_aob_pattern![
         0xB9, 0x0A, 0x00, 0x00, 0x00, // MOV        param_1,0xa (10)
         0xFF, 0x15, _, _, _, _,       // CALL       qword ptr [->KERNEL32.DLL::Sleep]
-        0x48                          // MOV        ... (unimportant)
+        0x48, 0x8B, 0x5C, 0x24, _,    // MOV        RBX,[RSP+0x40]  (the epilogue)
+        0x48, 0x8B, 0x6C, 0x24, _     // MOV        RBP,[RSP+0x48]
     ],
 };
 
