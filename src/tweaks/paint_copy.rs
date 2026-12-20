@@ -139,14 +139,15 @@ type ReleaseGeometryFn = extern "system" fn(usize, usize);
 type BuildGeometryFn = extern "system" fn(usize, usize, usize);
 
 // c_game_state_vehicle_editor slot 6, per-frame update (editor, ...)
-type UpdateFn = extern "system" fn(usize, usize, usize, usize, usize);
+/// `(editor, _, application, &sub-state index, events to logic, events to game)`
+type UpdateFn = extern "system" fn(usize, usize, usize, usize, usize, usize);
 static UPDATE_FN: FnSlot<UpdateFn> = FnSlot::new();
 
 fn ctrl_shift_held() -> bool {
     unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0 && GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0 }
 }
 
-extern "system" fn update_hook(editor: usize, a2: usize, a3: usize, a4: usize, a5: usize) {
+extern "system" fn update_hook(editor: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize) {
     unsafe {
         if ENABLED.load(Ordering::Relaxed)
             && ok(editor)
@@ -163,7 +164,7 @@ extern "system" fn update_hook(editor: usize, a2: usize, a3: usize, a4: usize, a
         // the "Load File"/"Import File" tool raises its UI event from here (this is the only
         // hook on the editor's update, so it lends it)
         super::vehicle_file::on_editor_update(editor, a2, a3, a4, a5);
-        UPDATE_FN.get()(editor, a2, a3, a4, a5);
+        UPDATE_FN.get()(editor, a2, a3, a4, a5, a6);
     }
 }
 

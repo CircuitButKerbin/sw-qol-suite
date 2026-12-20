@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Vanilla: server list emptying on refresh (keeps stale entries until new ones arrive).
 - Vanilla: edge-case hang in vanilla with tracks at the edge of an vehicle octree.
 - Vanilla: crashes and hangs relating to the player being in an out-of-bounds position.
+- Sign Paint's hook on the workbench's per-frame update passed the game's update only five of its six arguments; the sixth (the queue of events from the world) was whatever happened to be on the stack.
 
 ## [0.4.3-rc.1]
 
