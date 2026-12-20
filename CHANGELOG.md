@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - The SRB Performance window showing wrong values on v1.15.32.
 - Vanilla: hang-on-join due to an excessive wait waiting for an steam ticket.
 - Vanilla: server list emptying on refresh (keeps stale entries until new ones arrive).
+- Vanilla: edge-case hang in vanilla with tracks at the edge of an vehicle octree.
 - Vanilla: crashes and hangs relating to the player being in an out-of-bounds position.
 
 ## [0.4.3-rc.1]
