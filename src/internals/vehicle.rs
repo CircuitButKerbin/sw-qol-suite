@@ -23,6 +23,7 @@ pub mod off {
     // body
     pub const BODY_TF: usize = 0x270; // f32 4x4, body voxel space (m) -> vehicle
     pub const BODY_VEHICLE: usize = 0x1f8; // ptr
+    pub const BODY_SYSTEM: usize = 0x6e0; // its buoyancy and air system (embedded), what the body step job works on
     pub const BODY_COMPONENTS: usize = 0x398; // ring<ptr>, every component
     pub const BODY_LOGIC: usize = 0x3b0; // ring<ptr>, components that own slots/couplings
     pub const VEHICLE_TF: usize = 0x190; // f64 4x4, vehicle -> world
@@ -393,6 +394,37 @@ pub unsafe fn component_count(editor: usize) -> usize {
         .filter_map(|i| Ring::at(bodies.ptr(i) + off::BODY_COMPONENTS))
         .map(|r| r.len() as usize)
         .sum()
+}
+
+/// Where a body is drawn: body space (m) → world, as `vehicle_tf × body_tf` (column-major
+/// `f64` 4 × 4), for a body known to be alive (one the calling hook is working on). `None` if it
+/// has no vehicle or the result isn't finite. No system calls: for hot paths.
+///
+/// # Safety
+/// `body` must be a live body, with its vehicle.
+#[must_use]
+pub unsafe fn body_to_world_live(body: usize) -> Option<[f64; 16]> {
+    if !ok(body) {
+        return None;
+    }
+    let veh: usize = rd(body + off::BODY_VEHICLE);
+    if !ok(veh) {
+        return None;
+    }
+    body_to_world_of(body, veh)
+}
+
+/// `vehicle_tf × body_tf` of a body and its vehicle.
+unsafe fn body_to_world_of(body: usize, veh: usize) -> Option<[f64; 16]> {
+    let b: [f32; 16] = rd(body + off::BODY_TF);
+    let w: [f64; 16] = rd(veh + off::VEHICLE_TF);
+    let mut m = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            m[c * 4 + r] = (0..4).map(|k| w[k * 4 + r] * f64::from(b[c * 4 + k])).sum();
+        }
+    }
+    m.iter().all(|x| x.is_finite()).then_some(m)
 }
 
 pub unsafe fn read_bodies(editor: usize, defs: &mut HashMap<usize, Option<Arc<DefInfo>>>) -> Vec<BodySnap> {

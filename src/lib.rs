@@ -55,6 +55,7 @@ use tweaks::optimizations::{
 use tweaks::profiler::ProfilerTweak;
 use tweaks::vehicle_file::VehicleFileTweak;
 use tweaks::transform_edit::TransformEditTweak;
+use tweaks::vanilla_bugfixes::VanillaBugfixesTweak;
 use tweaks::{separator_text, text_link, EditSection, EditorTool, Tweak, TweakConfig, TweakWrapper};
 
 /// Category whose tweaks go in the "Edit Tweaks" tab instead of General.
@@ -277,6 +278,7 @@ impl MainHud {
                 this.add_tweak::<PaintCopyTweak>(&process.region);
                 this.add_tweak::<VehicleFileTweak>(&process.region);
                 this.add_tweak::<InvalidPositionFixesTweak>(&process.region);
+                this.add_tweak::<VanillaBugfixesTweak>(&process.region);
                 #[cfg(swqols_private)]
                 private::register(&mut this, &process.region);
 
