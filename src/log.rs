@@ -9,7 +9,8 @@
 //!   `tracing` events with the target [`GL_DEBUG_TARGET`] (the vendored hudhook's per-step GL
 //!   error checks). Without the file, none of those diagnostics run.
 //!
-//! Both are started afresh each time the suite loads. A line repeated straight after itself,
+//! Both are started afresh each time the suite loads; the main log of the run before is kept as
+//! `swQolSuite.log.1`, so it is still there after a crash and a restart. A line repeated straight after itself,
 //! as a per-frame error is, is written once with a count, and a file stops growing at
 //! [`MAX_BYTES`].
 
@@ -25,6 +26,8 @@ use hudhook::tracing::span::{Attributes, Id, Record};
 use hudhook::tracing::{self, Event, Level, Metadata, Subscriber};
 
 const FILE: &str = "swQolSuite.log";
+/// The previous run's `swQolSuite.log`.
+const PREVIOUS_FILE: &str = "swQolSuite.log.1";
 const GL_DEBUG_FILE: &str = "swqol-opengl-debug.txt";
 /// The `tracing` target of events meant for the OpenGL debug file. Spelled out in the
 /// vendored hudhook too (`vendor/hudhook/src/renderer/backend/opengl3.rs`).
@@ -50,6 +53,8 @@ pub fn init() {
     if let Ok(mut start) = START.lock() {
         *start = Some(Instant::now());
     }
+    // replaces the older one; fails harmlessly when there is no log yet
+    let _ = std::fs::rename(FILE, PREVIOUS_FILE);
     open(&MAIN, FILE);
     let gl_debug = Path::new(GL_DEBUG_FILE).exists() && open(&GL_DEBUG, GL_DEBUG_FILE);
     // fails if a subscriber is already set, e.g. by a second copy of the suite
