@@ -28,6 +28,7 @@ pub mod fast_path_strings;
 pub mod fast_sorted_insert;
 pub mod fast_translations;
 pub mod fullscreen;
+pub mod invalid_position_fixes;
 pub mod lazy_thumbnails;
 pub mod map_lag;
 pub mod microcontroller_size;

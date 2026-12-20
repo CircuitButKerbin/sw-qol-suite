@@ -129,6 +129,12 @@ pub const EDITOR_UPDATE: Aob = Aob {
   finding …")`: the error already says what was being looked for and for which version. For a
   custom failure use `aob::NAME.error("…")`.
 - Never write `generate_aob_pattern!` outside `aob.rs`.
+- An injection can be turned on while a game thread is inside the code it patches (sleeping in
+  a call there, or between two of its instructions). If it moves an instruction boundary, that
+  thread resumes in the middle of the new bytes and the game crashes. Keep every boundary a
+  thread can be at, above all a call's return address, where it was: to redirect a
+  `call [rip+rel32]`, change only its `rel32` to a `mem::near_slot` (see
+  `invalid_position_fixes/mission_move.rs`).
 
 ## Game structures
 

@@ -1228,3 +1228,325 @@ pub const CRASH_NOTE_SET: Aob = Aob {
         0xff, 0x15, _, _, _, _                          // CALL EnterCriticalSection
     ],
 };
+
+// ---------------------------------------------------------------------------------------
+// invalid_position_fixes
+// ---------------------------------------------------------------------------------------
+
+// Recover Stuck Bodies, Stop Character on Respawn, Mission Move Crash Fix, World Wrap Fix
+
+/// `mm_physics_scene::event_set_transform`'s apply (its vtable slot 1), run by the physics step
+/// for each queued "move this object": copies the new transform into the Bullet body and, for
+/// objects of mass 0 only, updates its bounding box. It never touches the activation state.
+/// See stormworks-internals `notes/disabled-simulation.md`.
+#[rustfmt::skip]
+pub const PHYSICS_SET_TRANSFORM_APPLY: Aob = Aob {
+    finds: "`mm_physics_scene::event_set_transform`'s apply (`FUN_1401a8a60`, vtable slot 1)",
+    version: version::V1_15_32,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x18,                   // MOV    [RSP+0x18],RBX
+        0x48, 0x89, 0x74, 0x24, 0x20,                   // MOV    [RSP+0x20],RSI
+        0x57,                                           // PUSH   RDI
+        0x48, 0x81, 0xec, _, _, _, _,                   // SUB    RSP,0xb0
+        0x48, 0x8b, 0x05, _, _, _, _,                   // MOV    RAX,[security_cookie]
+        0x48, 0x33, 0xc4,                               // XOR    RAX,RSP
+        0x48, 0x89, 0x84, 0x24, _, _, _, _,             // MOV    [RSP+0xa0],RAX
+        0x48, 0x8b, 0x59, 0x08,                         // MOV    RBX,[RCX+0x8] (object)
+        0x48, 0x8b, 0xf2,                               // MOV    RSI,RDX (scene)
+        0x48, 0x8b, 0xf9,                               // MOV    RDI,RCX (event)
+        0x48, 0x85, 0xdb,                               // TEST   RBX,RBX
+        0x0f, 0x84, _, _, _, _,                         // JZ     out
+        0x48, 0x8b, 0x9b, 0xb8, 0x00, 0x00, 0x00,       // MOV    RBX,[RBX+0xb8] (btRigidBody)
+        0x48, 0x85, 0xdb,                               // TEST   RBX,RBX
+        0x74, _,                                        // JZ     out
+        0x48, 0x8d, 0x51, 0x10,                         // LEA    RDX,[RCX+0x10] (new transform)
+        0x48, 0x8d, 0x4c, 0x24, 0x20,                   // LEA    RCX,[RSP+0x20]
+        0xe8, _, _, _, _,                               // CALL   to btTransform
+        0xff, 0x83, 0x48, 0x02, 0x00, 0x00,             // INC    [RBX+0x248] (update revision)
+        0x0f, 0x10, 0x00,                               // MOVUPS XMM0,[RAX]
+        0x0f, 0x11, 0x43, 0x10                          // MOVUPS [RBX+0x10],XMM0 (world transform)
+    ],
+};
+
+/// A character's set-position (`FUN_14053fcc0(character, world, &position)`, called by its
+/// vtable slot 37 for respawns and teleports, by the client's network handler and by the
+/// character's own update): checks the position is finite, stores it at `character+0x68` and
+/// queues `event_set_transform` for its three physics bodies. It leaves their velocity as it
+/// was. See [`crate::internals::respawn`].
+#[rustfmt::skip]
+pub const CHARACTER_SET_POSITION: Aob = Aob {
+    finds: "a character's set-position (`FUN_14053fcc0`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x40, 0x55,                                     // PUSH   RBP
+        0x53, 0x56, 0x41, 0x56,                         // PUSH   RBX,RSI,R14
+        0x48, 0x8d, 0xac, 0x24, _, _, _, _,             // LEA    RBP,[RSP-0x19d8]
+        0xb8, _, _, _, _,                               // MOV    EAX,0x1ad8
+        0xe8, _, _, _, _,                               // CALL   __chkstk
+        0x48, 0x2b, 0xe0,                               // SUB    RSP,RAX
+        0x48, 0x8b, 0x05, _, _, _, _,                   // MOV    RAX,[security_cookie]
+        0x48, 0x33, 0xc4,                               // XOR    RAX,RSP
+        0x48, 0x89, 0x85, _, _, _, _,                   // MOV    [RBP+0x1970],RAX
+        0x48, 0x8b, 0xf1,                               // MOV    RSI,RCX (character)
+        0x48, 0x89, 0x54, 0x24, _,                      // MOV    [RSP+0x40],RDX (world)
+        0x49, 0x8b, 0xc8,                               // MOV    RCX,R8 (position)
+        0x49, 0x8b, 0xd8                                // MOV    RBX,R8
+    ],
+};
+
+/// `event_set_linear_velocity`'s creator (`FUN_1401aef60(world, object, &f32×3)`): stores the
+/// velocity on the object (`+0x98`) and queues the event. Identical to the angular one below
+/// but for the fields it stores into, which is what tells them apart here.
+#[rustfmt::skip]
+pub const PHYSICS_SET_LINEAR_VELOCITY: Aob = Aob {
+    finds: "the creator of `event_set_linear_velocity` (`FUN_1401aef60`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x10,                   // MOV    [RSP+0x10],RBX
+        0x48, 0x89, 0x6c, 0x24, 0x18,                   // MOV    [RSP+0x18],RBP
+        0x56, 0x57, 0x41, 0x56,                         // PUSH   RSI,RDI,R14
+        0x48, 0x83, 0xec, 0x20,                         // SUB    RSP,0x20
+        0x49, 0x8b, 0xf8,                               // MOV    RDI,R8 (velocity)
+        0x48, 0x8b, 0xda,                               // MOV    RBX,RDX (object)
+        0x41, 0x8b, 0x00,                               // MOV    EAX,[R8]
+        0x89, 0x82, 0x98, 0x00, 0x00, 0x00,             // MOV    [RDX+0x98],EAX (linear)
+        0x41, 0x8b, 0x40, 0x04,                         // MOV    EAX,[R8+0x4]
+        0x89, 0x82, 0x9c, 0x00, 0x00, 0x00,             // MOV    [RDX+0x9c],EAX
+        0x41, 0x8b, 0x40, 0x08,                         // MOV    EAX,[R8+0x8]
+        0x89, 0x82, 0xa0, 0x00, 0x00, 0x00,             // MOV    [RDX+0xa0],EAX
+        0x48, 0x8d, 0x71, 0x30                          // LEA    RSI,[RCX+0x30] (event queue)
+    ],
+};
+
+/// `event_set_angular_velocity`'s creator (`FUN_1401af030(world, object, &f32×3)`): as the
+/// linear one, storing into `+0xa4`.
+#[rustfmt::skip]
+pub const PHYSICS_SET_ANGULAR_VELOCITY: Aob = Aob {
+    finds: "the creator of `event_set_angular_velocity` (`FUN_1401af030`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x10,                   // MOV    [RSP+0x10],RBX
+        0x48, 0x89, 0x6c, 0x24, 0x18,                   // MOV    [RSP+0x18],RBP
+        0x56, 0x57, 0x41, 0x56,                         // PUSH   RSI,RDI,R14
+        0x48, 0x83, 0xec, 0x20,                         // SUB    RSP,0x20
+        0x49, 0x8b, 0xf8,                               // MOV    RDI,R8 (velocity)
+        0x48, 0x8b, 0xda,                               // MOV    RBX,RDX (object)
+        0x41, 0x8b, 0x00,                               // MOV    EAX,[R8]
+        0x89, 0x82, 0xa4, 0x00, 0x00, 0x00,             // MOV    [RDX+0xa4],EAX (angular)
+        0x41, 0x8b, 0x40, 0x04,                         // MOV    EAX,[R8+0x4]
+        0x89, 0x82, 0xa8, 0x00, 0x00, 0x00,             // MOV    [RDX+0xa8],EAX
+        0x41, 0x8b, 0x40, 0x08,                         // MOV    EAX,[R8+0x8]
+        0x89, 0x82, 0xac, 0x00, 0x00, 0x00,             // MOV    [RDX+0xac],EAX
+        0x48, 0x8d, 0x71, 0x30                          // LEA    RSI,[RCX+0x30] (event queue)
+    ],
+};
+
+/// In the addon/mission code's move of a group of objects (`FUN_1406408f0`, from the addon
+/// event pass `FUN_14063b500`): for each record, after shifting its position, it loads the
+/// record's physics owner (`MOV RCX,[RDI+0xe0]`) and moves `owner->+8` with `FUN_14052d4e0`,
+/// with no null check. A record without an owner, as in the backlog a stalled respawn leaves,
+/// crashes it (read of `0x8`). The pattern starts 8 bytes before that load
+/// ([`MISSION_MOVE_OWNER_LOAD`] is its offset); the load is 7 bytes.
+#[rustfmt::skip]
+pub const MISSION_MOVE_OWNER: Aob = Aob {
+    finds: "the owner load in the mission code's group move (`FUN_1406408f0`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0xf2, 0x0f, 0x11, 0x87, _, _, _, _,             // MOVSD  [RDI+0x80],XMM0 (record z)
+        0x48, 0x8b, 0x8f, _, _, _, _,                   // MOV    RCX,[RDI+0xe0] (owner) <- patched
+        0x4c, 0x8d, 0x45, _,                            // LEA    R8,[RBP-0x48] (offset)
+        0x48, 0x8b, 0x5d, _,                            // MOV    RBX,[RBP-0x78]
+        0x48, 0x8b, 0x53, _,                            // MOV    RDX,[RBX+0x18] (world)
+        0x48, 0x8b, 0x49, 0x08,                         // MOV    RCX,[RCX+0x8] (faults on null)
+        0xe8, _, _, _, _,                               // CALL   FUN_14052d4e0
+        0x48, 0x8b, 0x8b, _, _, _, _,                   // MOV    RCX,[RBX+0xa8]
+        0x48, 0x8b, 0x01,                               // MOV    RAX,[RCX]
+        0x44, 0x8b, 0x4f, 0x04                          // MOV    R9D,[RDI+0x4] (record id)
+    ],
+};
+/// Offset of the 7-byte `MOV RCX,[RDI+0xe0]` in [`MISSION_MOVE_OWNER`].
+pub const MISSION_MOVE_OWNER_LOAD: usize = 8;
+
+/// The application of the worlds' wrap-around (`FUN_1406408f0(owner, ...)`, nine pointer-sized
+/// arguments, from the addon pass `FUN_14063b500`): shifts every tracked record, character and
+/// object by each pending wrap request's offset. See [`crate::internals::world_wrap`].
+#[rustfmt::skip]
+pub const WORLD_WRAP_APPLY: Aob = Aob {
+    finds: "the application of the worlds' wrap-around (`FUN_1406408f0`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x8b, 0xc4,                               // MOV    RAX,RSP
+        0x55, 0x53, 0x56, 0x57,                         // PUSH   RBP,RBX,RSI,RDI
+        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, // PUSH   R12,R13,R14,R15
+        0x48, 0x8d, 0xa8, _, _, _, _,                   // LEA    RBP,[RAX-0x588]
+        0x48, 0x81, 0xec, _, _, _, _,                   // SUB    RSP,0x678
+        0x0f, 0x29, 0x70, _,                            // MOVAPS [RAX-0x58],XMM6
+        0x0f, 0x29, 0x78, _,                            // MOVAPS [RAX-0x68],XMM7
+        0x44, 0x0f, 0x29, 0x40, _,                      // MOVAPS [RAX-0x78],XMM8
+        0x44, 0x0f, 0x29, 0x88, _, _, _, _,             // MOVAPS [RAX-0x88],XMM9
+        0x44, 0x0f, 0x29, 0x90, _, _, _, _,             // MOVAPS [RAX-0x98],XMM10
+        0x44, 0x0f, 0x29, 0x98, _, _, _, _,             // MOVAPS [RAX-0xa8],XMM11
+        0x44, 0x0f, 0x29, 0xa0, _, _, _, _,             // MOVAPS [RAX-0xb8],XMM12
+        0x44, 0x0f, 0x29, 0xa8, _, _, _, _,             // MOVAPS [RAX-0xc8],XMM13
+        0x44, 0x0f, 0x29, 0xb0, _, _, _, _,             // MOVAPS [RAX-0xd8],XMM14
+        0x44, 0x0f, 0x29, 0xb8, _, _, _, _,             // MOVAPS [RAX-0xe8],XMM15
+        0x48, 0x8b, 0x05, _, _, _, _,                   // MOV    RAX,[security_cookie]
+        0x48, 0x33, 0xc4,                               // XOR    RAX,RSP
+        0x48, 0x89, 0x85, _, _, _, _,                   // MOV    [RBP+0x490],RAX
+        0x49, 0x8b, 0xd9,                               // MOV    RBX,R9
+        0x48, 0x89, 0x5d, _,                            // MOV    [RBP-0x70],RBX
+        0x4c, 0x89, 0x45, _,                            // MOV    [RBP-0x20],R8
+        0x48, 0x89, 0x95, _, _, _, _,                   // MOV    [RBP+0x80],RDX
+        0x48, 0x8b, 0xf1,                               // MOV    RSI,RCX (owner)
+        0x48, 0x89, 0x4d, _                             // MOV    [RBP-0x18],RCX
+    ],
+};
+
+// Far Position Crash Fix
+
+/// The map lookup at a world point (`FUN_140326bb0(x, z, tiles) -> f32`, a height): it reads
+/// the 2×2 half-tiles around the point into a 4-entry array on the stack and interpolates
+/// between them. For a point more than about 2.1e9 m out (or ±inf), its tile index overflows
+/// and it indexes past the array (the fish spawner's crash, read of 0x5 at `+0x326dcf`). See
+/// stormworks-internals `notes/fish-spawn-crash.md`.
+#[rustfmt::skip]
+pub const MAP_SAMPLE: Aob = Aob {
+    finds: "the map lookup at a world point (`FUN_140326bb0`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x8b, 0xc4,                               // MOV    RAX,RSP
+        0x48, 0x89, 0x58, 0x20,                         // MOV    [RAX+0x20],RBX
+        0x55, 0x56, 0x57,                               // PUSH   RBP,RSI,RDI
+        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, // PUSH   R12,R13,R14,R15
+        0x48, 0x81, 0xec, _, _, _, _,                   // SUB    RSP,0x620
+        0x0f, 0x29, 0x70, _,                            // MOVAPS [RAX-0x48],XMM6
+        0x0f, 0x29, 0x78, _,                            // MOVAPS [RAX-0x58],XMM7
+        0x44, 0x0f, 0x29, 0x40, _,                      // MOVAPS [RAX-0x68],XMM8
+        0x44, 0x0f, 0x29, 0x48, _,                      // MOVAPS [RAX-0x78],XMM9
+        0x48, 0x8b, 0x05, _, _, _, _,                   // MOV    RAX,[security_cookie]
+        0x48, 0x33, 0xc4,                               // XOR    RAX,RSP
+        0x48, 0x89, 0x84, 0x24, _, _, _, _,             // MOV    [RSP+0x5d0],RAX
+        0x49, 0x8b, 0xe8,                               // MOV    RBP,R8 (tiles)
+        0x0f, 0x28, 0xf9,                               // MOVAPS XMM7,XMM1 (z)
+        0x44, 0x0f, 0x28, 0xc0,                         // MOVAPS XMM8,XMM0 (x)
+        0x4c, 0x8d, 0x2d, _, _, _, _,                   // LEA    R13,[half-tile destructor]
+        0x4c, 0x89, 0x6c, 0x24, 0x20,                   // MOV    [RSP+0x20],R13
+        0x4c, 0x8d, 0x0d, _, _, _, _,                   // LEA    R9,[half-tile constructor]
+        0xba, 0x68, 0x01, 0x00, 0x00,                   // MOV    EDX,0x168 (half-tile size)
+        0x41, 0xb8, 0x04, 0x00, 0x00, 0x00,             // MOV    R8D,0x4 (2×2 of them)
+        0x48, 0x8d, 0x4c, 0x24, _,                      // LEA    RCX,[RSP+0x30]
+        0xe8, _, _, _, _                                // CALL   eh_vector_constructor_iterator
+    ],
+};
+
+/// The map screen's grid (`FUN_140711630(map, _, _, camera, scale)`, called from `map_render`
+/// `0x14070cd60`): lines every `spacing` metres across the view, the position kept in an `f32`.
+/// With the camera far out (a flung player, "centre on player") the spacing is below the `f32`
+/// step there and the loop never ends: the game hangs. See [`crate::internals::map::grid_lines`].
+#[rustfmt::skip]
+pub const MAP_GRID: Aob = Aob {
+    finds: "the map screen's grid drawing (`FUN_140711630`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x8b, 0xc4,                               // MOV    RAX,RSP
+        0x48, 0x89, 0x58, 0x10,                         // MOV    [RAX+0x10],RBX
+        0x48, 0x89, 0x70, 0x18,                         // MOV    [RAX+0x18],RSI
+        0x48, 0x89, 0x78, 0x20,                         // MOV    [RAX+0x20],RDI
+        0x55, 0x41, 0x56, 0x41, 0x57,                   // PUSH   RBP,R14,R15
+        0x48, 0x8d, 0xa8, _, _, _, _,                   // LEA    RBP,[RAX-0x128]
+        0x48, 0x81, 0xec, _, _, _, _,                   // SUB    RSP,0x210
+        0x0f, 0x29, 0x70, _,                            // MOVAPS [RAX-0x28],XMM6
+        0x0f, 0x29, 0x78, _,                            // MOVAPS [RAX-0x38],XMM7
+        0x44, 0x0f, 0x29, 0x40, _,                      // MOVAPS [RAX-0x48],XMM8
+        0x44, 0x0f, 0x29, 0x48, _,                      // MOVAPS [RAX-0x58],XMM9
+        0x44, 0x0f, 0x29, 0x50, _,                      // MOVAPS [RAX-0x68],XMM10
+        0x44, 0x0f, 0x29, 0x58, _,                      // MOVAPS [RAX-0x78],XMM11
+        0x44, 0x0f, 0x29, 0xa0, _, _, _, _,             // MOVAPS [RAX-0x88],XMM12
+        0x44, 0x0f, 0x29, 0xa8, _, _, _, _,             // MOVAPS [RAX-0x98],XMM13
+        0x44, 0x0f, 0x29, 0xb0, _, _, _, _,             // MOVAPS [RAX-0xa8],XMM14
+        0x44, 0x0f, 0x29, 0xb8, _, _, _, _,             // MOVAPS [RAX-0xb8],XMM15
+        0x48, 0x8b, 0x05, _, _, _, _,                   // MOV    RAX,[security_cookie]
+        0x48, 0x33, 0xc4,                               // XOR    RAX,RSP
+        0x48, 0x89, 0x45, _,                            // MOV    [RBP+0x60],RAX
+        0xf3, 0x41, 0x0f, 0x10, 0x81, _, _, _, _,       // MOVSS  XMM0,[R9+0x284] (camera top)
+        0x4d, 0x8b, 0xf1,                               // MOV    R14,R9 (camera)
+        0xf3, 0x41, 0x0f, 0x5c, 0x81, _, _, _, _,       // SUBSS  XMM0,[R9+0x280] (camera bottom)
+        0xf3, 0x0f, 0x10, 0x3d, _, _, _, _,             // MOVSS  XMM7,[8000.0] (first spacing)
+        0x44, 0x0f, 0x28, 0xc2,                         // MOVAPS XMM8,XMM2
+        0xf3, 0x44, 0x0f, 0x10, 0x0d, _, _, _, _,       // MOVSS  XMM9,[0.5]
+        0x44, 0x0f, 0x28, 0xd9,                         // MOVAPS XMM11,XMM1
+        0x4c, 0x8b, 0xf9,                               // MOV    R15,RCX (map)
+        0xf3, 0x0f, 0x59, 0x05, _, _, _, _,             // MULSS  XMM0,[0.125]
+        0x0f, 0x2f, 0xf8,                               // COMISS XMM7,XMM0
+        0x72                                            // JC     (spacing loop)
+    ],
+};
+
+/// The wrap of the drifting field around the player (`FUN_14032f1b0(field, &centre)`, from
+/// `FUN_14032e9d0` on `scene+0x5d8` in the world step): moves each record back into its box one
+/// box size at a time, which never ends with the player far out. See
+/// [`crate::internals::ambient_field::snap`].
+#[rustfmt::skip]
+pub const AMBIENT_FIELD_WRAP: Aob = Aob {
+    finds: "the wrap of the drifting field around the player (`FUN_14032f1b0`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0xf3, 0x0f, 0x10, 0x81, _, _, _, _,             // MOVSS  XMM0,[RCX+0x13c] (box size)
+        0x45, 0x33, 0xd2,                               // XOR    R10D,R10D
+        0x45, 0x8b, 0xca,                               // MOV    R9D,R10D
+        0xf3, 0x0f, 0x59, 0x05, _, _, _, _,             // MULSS  XMM0,[0.5]
+        0x0f, 0x5a, 0xd0,                               // CVTPS2PD XMM2,XMM0 (half)
+        0x44, 0x39, 0x51, _,                            // CMP    [RCX+0x48],R10D (count)
+        0x0f, 0x86, _, _, _, _,                         // JBE    (next list)
+        0x0f, 0x1f, 0x40, 0x00,                         // NOP
+        0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, // NOP
+        0xf2, 0x0f, 0x10, 0x1a,                         // MOVSD  XMM3,[RDX] (centre x)
+        0x41, 0x8b, 0xc1,                               // MOV    EAX,R9D
+        0x0f, 0x28, 0xc3,                               // MOVAPS XMM0,XMM3
+        0xf2, 0x0f, 0x58, 0xc2,                         // ADDSD  XMM0,XMM2
+        0x4c, 0x8d, 0x04, 0x80,                         // LEA    R8,[RAX+RAX*4] (stride 0x28)
+        0x48, 0x8b, 0x41, _,                            // MOV    RAX,[RCX+0x38] (records)
+        0xf2, 0x42, 0x0f, 0x10, 0x0c, 0xc0,             // MOVSD  XMM1,[RAX+R8*8]
+        0x66, 0x0f, 0x2f, 0xc8,                         // COMISD XMM1,XMM0
+        0x76, _,                                        // JBE
+        0xf3, 0x0f, 0x10, 0x81, _, _, _, _,             // MOVSS  XMM0,[RCX+0x13c]
+        0xf2, 0x42, 0x0f, 0x10, 0x0c, 0xc0,             // MOVSD  XMM1,[RAX+R8*8]
+        0x0f, 0x5a, 0xc0,                               // CVTPS2PD XMM0,XMM0
+        0xf2, 0x0f, 0x5c, 0xc8                          // SUBSD  XMM1,XMM0 (one box size back)
+    ],
+};
+
+/// The bounding sphere of a camera's 8 view corners (`FUN_14018fe50(points, _, &out)`, from
+/// `FUN_1406d0070`, on the main thread while rendering): Ritter's algorithm, restarting after
+/// every growth. With the camera ~10¹⁷ m out the corners are a few doubles apart, a growth no
+/// longer moves the centre, and it restarts forever. See
+/// [`crate::internals::bounding_sphere::game_fit_ends`].
+#[rustfmt::skip]
+pub const VIEW_BOUNDING_SPHERE: Aob = Aob {
+    finds: "the bounding sphere fitted around a camera's view (`FUN_14018fe50`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x8b, 0xc4,                               // MOV    RAX,RSP
+        0x48, 0x89, 0x58, 0x08,                         // MOV    [RAX+0x8],RBX
+        0x48, 0x89, 0x68, 0x10,                         // MOV    [RAX+0x10],RBP
+        0x48, 0x89, 0x70, 0x18,                         // MOV    [RAX+0x18],RSI
+        0x48, 0x89, 0x78, 0x20,                         // MOV    [RAX+0x20],RDI
+        0x41, 0x56,                                     // PUSH   R14
+        0x48, 0x81, 0xec, _, _, _, _,                   // SUB    RSP,0xc0
+        0xf2, 0x0f, 0x10, 0x49, 0x20,                   // MOVSD  XMM1,[RCX+0x20] (point 1 y)
+        0x4c, 0x8d, 0x49, 0x18,                         // LEA    R9,[RCX+0x18] (point 1)
+        0xf2, 0x41, 0x0f, 0x10, 0x11,                   // MOVSD  XMM2,[R9]
+        0x49, 0x8b, 0xd8,                               // MOV    RBX,R8 (out)
+        0xf2, 0x0f, 0x10, 0x69, 0x08,                   // MOVSD  XMM5,[RCX+0x8] (point 0 y)
+        0x4c, 0x8d, 0x41, 0x30,                         // LEA    R8,[RCX+0x30] (point 2)
+        0xf2, 0x41, 0x0f, 0x10, 0x41, 0x10,             // MOVSD  XMM0,[R9+0x10]
+        0xf2, 0x0f, 0x5c, 0xcd,                         // SUBSD  XMM1,XMM5
+        0x0f, 0x29, 0x70, _,                            // MOVAPS [RAX-0x18],XMM6
+        0x48, 0x8b, 0xf1,                               // MOV    RSI,RCX (points)
+        0x0f, 0x29, 0x78, _,                            // MOVAPS [RAX-0x28],XMM7
+        0x44, 0x0f, 0x29, 0x40, _,                      // MOVAPS [RAX-0x38],XMM8
+        0xf2, 0x44, 0x0f, 0x10, 0x01,                   // MOVSD  XMM8,[RCX] (point 0 x)
+        0xf2, 0x0f, 0x59, 0xc9,                         // MULSD  XMM1,XMM1
+        0xf2, 0x41, 0x0f, 0x5c, 0xd0                    // SUBSD  XMM2,XMM8
+    ],
+};

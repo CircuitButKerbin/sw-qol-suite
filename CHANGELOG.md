@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - The injector crashing the game on launch on macOS (Wine).
 - The menu not appearing on macOS (WineMetalGL): the overlay's shaders were handed to OpenGL with a stray character at the end.
 - The SRB Performance window showing wrong values on v1.15.32.
+- Vanilla: crashes and hangs relating to the player being in an out-of-bounds position.
 
 ## [0.4.3-rc.1]
 

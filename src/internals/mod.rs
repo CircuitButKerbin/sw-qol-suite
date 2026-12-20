@@ -5,21 +5,27 @@
 //! Offsets are for 1.15.32 unless a module says otherwise. Checked against 1.15.28/29 (2026-12-13):
 //! only the solid rocket's moved (the sound object components embed grew).
 
+pub mod ambient_field;
 pub mod aob;
+pub mod bounding_sphere;
 pub mod crash_report;
 pub mod crt;
 pub mod editor;
 pub mod file_list;
-pub mod microcontroller;
+pub mod map;
 pub mod menu;
+pub mod microcontroller;
 pub mod mm_string;
 pub mod node_graph;
 pub mod paint_ui;
 pub mod path_string;
+pub mod physics;
 pub mod properties;
+pub mod respawn;
 pub mod ring;
 pub mod rtti;
 pub mod transition;
 pub mod translation;
 pub mod ui;
 pub mod vehicle;
+pub mod world_wrap;
