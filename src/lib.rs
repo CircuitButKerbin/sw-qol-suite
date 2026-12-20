@@ -45,6 +45,7 @@ use tweaks::editor_placement::EditorPlacementTweak;
 use tweaks::editor_show_hidden::ShowHiddenComponents;
 use tweaks::fast_loading_animations::FastLoadingAnimationsTweak;
 use tweaks::fullscreen::FullscreenTweak;
+use tweaks::invalid_position_fixes::InvalidPositionFixesTweak;
 use tweaks::map_lag::MapLagTweak;
 use tweaks::microcontroller_size::MicrocontrollerSizeTweak;
 use tweaks::mirror_fix::MirrorFixTweak;
@@ -275,6 +276,7 @@ impl MainHud {
                 this.add_tweak::<EditorPaintTweak>(&process.region);
                 this.add_tweak::<PaintCopyTweak>(&process.region);
                 this.add_tweak::<VehicleFileTweak>(&process.region);
+                this.add_tweak::<InvalidPositionFixesTweak>(&process.region);
                 #[cfg(swqols_private)]
                 private::register(&mut this, &process.region);
 

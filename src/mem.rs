@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hudhook::windows::Win32::System::Memory::{
-    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
+    VirtualAlloc, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_RESERVE, PAGE_GUARD, PAGE_NOACCESS,
+    PAGE_READWRITE,
 };
 use retour::{Function, GenericDetour};
 
@@ -115,6 +116,47 @@ pub unsafe fn call_target(at: usize) -> anyhow::Result<usize> {
     anyhow::ensure!(rd::<u8>(at) == 0xe8, "expected a call at {at:#x}");
     let rel: i32 = rd(at + 1);
     Ok((at + 5).wrapping_add_signed(rel as isize))
+}
+
+/// Pages of [`near_slot`]s: `(next free, end)` of each.
+static NEAR_PAGES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+/// An 8-byte slot holding `value`, within `rel32` reach of `near` from anywhere in the 64 KiB
+/// around it: for redirecting a `call [rip+rel32]` (or `jmp`) by changing only its `rel32`, so
+/// every instruction stays where it was and a thread returning into the code mid-patch still
+/// lands on an instruction. Slots are never freed, so a thread that already read one can still
+/// follow it.
+pub fn near_slot(near: usize, value: usize) -> anyhow::Result<usize> {
+    const PAGE: usize = 4096;
+    const STEP: usize = 0x1_0000; // allocation granularity
+    const REACH: usize = 0x7000_0000; // well inside ±2 GiB, from anywhere near `near`
+    let in_reach = |a: usize| a.abs_diff(near) < REACH;
+
+    let mut pages = NEAR_PAGES.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = pages.iter_mut().find(|(next, end)| in_reach(*next) && *next + 8 <= *end);
+    let slot = if let Some((next, _)) = found {
+        let slot = *next;
+        *next += 8;
+        slot
+    } else {
+        let base = near & !(STEP - 1);
+        let page = (1..REACH / STEP)
+            .flat_map(|k| [base.checked_sub(k * STEP), base.checked_add(k * STEP)])
+            .flatten()
+            .filter(|&a| ok(a))
+            .find_map(|a| {
+                // SAFETY: asks for fresh memory at a free address; fails (null) if it isn't free.
+                let got = unsafe { VirtualAlloc(Some(a as *const _), PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
+                (got != 0).then_some(got)
+            })
+            .filter(|&p| in_reach(p))
+            .ok_or_else(|| anyhow::anyhow!("couldn't allocate memory within reach of {near:#x}"))?;
+        pages.push((page + 8, page + PAGE));
+        page
+    };
+    // SAFETY: 8 unused bytes of our own allocation.
+    unsafe { wr(slot, value) };
+    Ok(slot)
 }
 
 /// Entry `offset` (in bytes) of the vtable of the object at `obj`, as a function pointer.
@@ -376,5 +418,37 @@ impl<F: Function> FnSlot<F> {
         let detour = self.detour(addr, hook)?;
         detour.enable()?;
         Ok(detour)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" fn original(x: i32) -> i32 {
+        x + 1
+    }
+
+    extern "C" fn detour(x: i32) -> i32 {
+        x * 10
+    }
+
+    /// A slot near this test's own code: in reach for a `rel32`, holding the value, and a
+    /// `call [rip+rel32]` through it reaches the function.
+    #[test]
+    fn near_slot_in_reach() {
+        let code = original as *const () as usize;
+        let a = near_slot(code, detour as *const () as usize).expect("slot");
+        let b = near_slot(code, 7).expect("second slot");
+        for slot in [a, b] {
+            assert!(i32::try_from(slot as isize - code as isize).is_ok(), "{slot:#x} out of reach of {code:#x}");
+        }
+        assert_eq!(b, a + 8, "same page");
+        // SAFETY: both slots were just written.
+        unsafe {
+            assert_eq!(rd::<usize>(b), 7);
+            let f: extern "C" fn(i32) -> i32 = std::mem::transmute(rd::<usize>(a));
+            assert_eq!(f(4), 40);
+        }
     }
 }
