@@ -1711,3 +1711,80 @@ pub const SERVER_LIST_FAILED: Aob = Aob {
         0x44, 0x8b, 0xc3                                // MOV    R8D,EBX
     ],
 };
+
+// Grid Edge Fix
+
+/// The voxel tree lookup (`FUN_140944be0(tree, &pos, &node, &origin, size) -> slot`): descends
+/// the octree one level per call (it calls itself) without checking that `pos` is inside the
+/// cube. See `voxel_tree`.
+#[rustfmt::skip]
+pub const VOXEL_TREE_LOOKUP: Aob = Aob {
+    finds: "entry of the voxel tree lookup (`FUN_140944be0`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x4c, 0x24, 0x08,                   // MOV    [RSP+0x8],RCX
+        0x41, 0x54, 0x41, 0x55,                         // PUSH   R12,R13
+        0x48, 0x83, 0xec, _,                            // SUB    RSP,0x68
+        0x4d, 0x8b, 0x20,                               // MOV    R12,[R8] (node)
+        0x4c, 0x8b, 0xea,                               // MOV    R13,RDX (pos)
+        0x4d, 0x85, 0xe4,                               // TEST   R12,R12
+        0x0f, 0x84, _, _, _, _,                         // JZ     (return 0)
+        0x8b, 0x84, 0x24, _, _, _, _,                   // MOV    EAX,[RSP+0xa0] (size)
+        0x83, 0xf8, 0x01,                               // CMP    EAX,1
+        0x75, _,                                        // JNZ    (descend)
+        0x49, 0x8b, 0x04, 0x24                          // MOV    RAX,[R12]
+    ],
+};
+
+// Missing Collision Crash Fix
+
+/// Adding a `c_scene_object_physics_mesh_static` to the physics scene (`FUN_14030be50(obj,
+/// scene)`): hands its prebuilt triangle meshes (`obj+0x208`) to the scene. It does not check
+/// that the object's `.phys` loaded; when it didn't, the list is null and the game crashes
+/// (read of 0x20 at `+0x1ad592`). See stormworks-internals `notes/tile-phys-null-crash.md`.
+#[rustfmt::skip]
+pub const SCENE_ADD_PHYSICS_MESH_STATIC: Aob = Aob {
+    finds: "the physics scene add of a static mesh scene object (`FUN_14030be50`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x10,                   // MOV  [RSP+0x10],RBX
+        0x48, 0x89, 0x74, 0x24, 0x18,                   // MOV  [RSP+0x18],RSI
+        0x57,                                           // PUSH RDI
+        0x48, 0x83, 0xec, _,                            // SUB  RSP,0x40
+        0x48, 0x8b, 0xf2,                               // MOV  RSI,RDX (scene)
+        0x48, 0x8b, 0xf9,                               // MOV  RDI,RCX (object)
+        0x48, 0x8b, 0x91, _, _, _, _,                   // MOV  RDX,[RCX+0x208] (meshes)
+        0x48, 0x8b, 0xce,                               // MOV  RCX,RSI
+        0xe8, _, _, _, _,                               // CALL mm_physics_scene add prebuilt meshes
+        0x33, 0xdb,                                     // XOR  EBX,EBX
+        0x48, 0x89, 0x87, _, _, _, _,                   // MOV  [RDI+0x208],RAX
+        0x48, 0x89, 0xb7                                // MOV  [RDI+0x200],RSI
+    ],
+};
+
+/// Adding a `c_scene_object_physics_static` to the physics scene (`FUN_14030b480(obj, scene)`):
+/// queues a create event for its physics object (`obj+0x208`) and sets it up. Same missing
+/// check as [`SCENE_ADD_PHYSICS_MESH_STATIC`].
+#[rustfmt::skip]
+pub const SCENE_ADD_PHYSICS_STATIC: Aob = Aob {
+    finds: "the physics scene add of a static scene object (`FUN_14030b480`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x10,                   // MOV  [RSP+0x10],RBX
+        0x48, 0x89, 0x6c, 0x24, 0x18,                   // MOV  [RSP+0x18],RBP
+        0x56, 0x57, 0x41, 0x56,                         // PUSH RSI,RDI,R14
+        0x48, 0x83, 0xec, _,                            // SUB  RSP,0x20
+        0x48, 0x8b, 0xea,                               // MOV  RBP,RDX (scene)
+        0x48, 0x8b, 0xf9,                               // MOV  RDI,RCX (object)
+        0x48, 0x8b, 0x99, _, _, _, _,                   // MOV  RBX,[RCX+0x208] (physics)
+        0xb9, 0x10, 0x00, 0x00, 0x00,                   // MOV  ECX,0x10 (event size)
+        0xe8, _, _, _, _,                               // CALL operator new
+        0x4c, 0x8b, 0xf0,                               // MOV  R14,RAX
+        0x48, 0x89, 0x44, 0x24, _,                      // MOV  [RSP+0x40],RAX
+        0x48, 0x8d, 0x05, _, _, _, _,                   // LEA  RAX,[mm_physics_scene::event::vftable]
+        0x49, 0x89, 0x06,                               // MOV  [R14],RAX
+        0x48, 0x8d, 0x05, _, _, _, _,                   // LEA  RAX,[event_create_* vftable]
+        0x49, 0x89, 0x06,                               // MOV  [R14],RAX
+        0x49, 0x89, 0x5e, 0x08                          // MOV  [R14+0x8],RBX
+    ],
+};
