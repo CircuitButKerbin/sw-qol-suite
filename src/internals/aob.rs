@@ -1550,3 +1550,164 @@ pub const VIEW_BOUNDING_SPHERE: Aob = Aob {
         0xf2, 0x41, 0x0f, 0x5c, 0xd0                    // SUBSD  XMM2,XMM8
     ],
 };
+
+
+// ---------------------------------------------------------------------------------------
+// vanilla_bugfixes
+// ---------------------------------------------------------------------------------------
+
+// Fast Server Join
+
+/// The loop that waits for Steam to confirm the client's auth ticket when joining a server, in
+/// `FUN_14029d620` (1.15.32; `FUN_14029cbe0` on 1.15.28), which turns the ticket into hex text
+/// for the handshake: `while (now < start + 5000 && !confirmed) Sleep(10);`. The confirmation
+/// comes from a Steam callback, which only the main thread delivers, and this is the main thread:
+/// so it always waits the full 5 s. See stormworks-internals `notes/join-flow.md`.
+/// `JOIN_WAIT_SLEEP_CALL` is the `CALL [Sleep]` inside it (`FF 15 rel32`).
+#[rustfmt::skip]
+pub const JOIN_WAIT_LOOP: Aob = Aob {
+    finds: "the wait for Steam's auth ticket callback when joining a server (`FUN_14029d620`)",
+    version: version::V1_15_32,
+    build: || generate_aob_pattern![
+        0x80, 0x7c, 0x24, _, 0x00,                      // CMP  byte [RSP+0x48],0 (confirmed)
+        0x75, _,                                        // JNZ  done
+        0xb9, 0x0a, 0x00, 0x00, 0x00,                   // MOV  ECX,10
+        0xff, 0x15, _, _, _, _,                         // CALL [Sleep]
+        0xe8, _, _, _, _,                               // CALL now (ms)
+        0x3b, 0xd8,                                     // CMP  EBX,EAX (start + 5000)
+        0x77, _                                         // JA   loop
+    ],
+};
+pub const JOIN_WAIT_SLEEP_CALL: usize = 12;
+
+// Cabin Air Fix
+
+/// Which room a world point is in, for one body (`FUN_1404f34d0`): `(system, &point, &out,
+/// &index) -> found`. Places the point with the body step's copy of the body's pose
+/// (`system+0x588`).
+#[rustfmt::skip]
+pub const ROOM_AT_POINT: Aob = Aob {
+    finds: "the lookup of the room a point is in (`FUN_1404f34d0`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x8b, 0xc4,                               // MOV    RAX,RSP
+        0x48, 0x89, 0x58, 0x08,                         // MOV    [RAX+0x8],RBX
+        0x48, 0x89, 0x68, 0x10,                         // MOV    [RAX+0x10],RBP
+        0x48, 0x89, 0x70, 0x18,                         // MOV    [RAX+0x18],RSI
+        0x48, 0x89, 0x78, 0x20,                         // MOV    [RAX+0x20],RDI
+        0x41, 0x56,                                     // PUSH   R14
+        0x48, 0x81, 0xec, _, _, _, _,                   // SUB    RSP,0xb0
+        0xf2, 0x0f, 0x10, 0x91, _, _, _, _,             // MOVSD  XMM2,[RCX+0x150] (sphere centre)
+        0x4d, 0x8b, 0xf1,                               // MOV    R14,R9
+        0xf2, 0x0f, 0x10, 0x99, _, _, _, _,             // MOVSD  XMM3,[RCX+0x158]
+        0x0f, 0x28, 0xc2,                               // MOVAPS XMM0,XMM2
+        0xf2, 0x0f, 0x59, 0x81, _, _, _, _              // MULSD  XMM0,[RCX+0x528] (forward copy)
+    ],
+};
+
+
+/// In an object's update (`FUN_14053af40`), the call that finds the room a character breathes
+/// from: it clears `character + 0x618..0x628` (flag `+0x61c`, vehicle, body, room index), then
+/// asks each body with [`ROOM_AT_POINT`] for a point on the character (`FUN_1405457d0`). A miss
+/// leaves no room for the tick: the character breathes the outside air. The call is at `+0x13`.
+#[rustfmt::skip]
+pub const CHARACTER_ROOM_CALL: Aob = Aob {
+    finds: "the lookup of the room a character breathes from (in `FUN_14053af40`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x4c, 0x8d, 0x4c, 0x24, _,                      // LEA    R9,[RSP+0x70] (&index)
+        0x4c, 0x8d, 0x87, _, _, _, _,                   // LEA    R8,[RDI+0x618]
+        0x48, 0x8d, 0x55, _,                            // LEA    RDX,[RBP-0x80] (&point)
+        0x49, 0x8b, 0xcf,                               // MOV    RCX,R15 (system)
+        0xe8, _, _, _, _,                               // CALL   FUN_1404f34d0
+        0x84, 0xc0,                                     // TEST   AL,AL
+        0x75, 0x04,                                     // JNZ    found
+        0xff, 0xc3,                                     // INC    EBX (next body)
+        0xeb, _,                                        // JMP    loop
+        0xc6, 0x87, _, _, _, _, 0x01                    // MOV    byte [RDI+0x61c],1
+    ],
+};
+
+// Server List Fix
+
+/// Refreshing the Internet server list (`c_stormworks_server_manager`, `FUN_14074ce90`):
+/// `(manager)`. Releases the last query, clears the list (the `call` at `+0x36`), asks Steam for
+/// a new one.
+#[rustfmt::skip]
+pub const SERVER_LIST_REFRESH: Aob = Aob {
+    finds: "the refresh of the Internet server list (`FUN_14074ce90`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x40, 0x53,                                     // PUSH   RBX
+        0x48, 0x83, 0xec, _,                            // SUB    RSP,0x30
+        0x48, 0x83, 0x79, _, 0x00,                      // CMP    qword ptr [RCX+0x8],0x0 (request)
+        0x48, 0x8b, 0xd9,                               // MOV    RBX,RCX
+        0x74, _,                                        // JZ     no request
+        0x48, 0x8d, 0x0d, _, _, _, _,                   // LEA    RCX,[steam accessor]
+        0xff, 0x15, _, _, _, _,                         // CALL   [SteamInternal_ContextInit]
+        0x48, 0x8b, 0x53, _,                            // MOV    RDX,[RBX+0x8]
+        0x48, 0x8b, 0x08,                               // MOV    RCX,[RAX]
+        0x48, 0x8b, 0x01,                               // MOV    RAX,[RCX]
+        0xff, 0x50, _,                                  // CALL   [RAX+0x30] (ReleaseRequest)
+        0x48, 0xc7, 0x43, _, 0x00, 0x00, 0x00, 0x00,    // MOV    qword ptr [RBX+0x8],0
+        0x48, 0x8d, 0x4b, _,                            // LEA    RCX,[RBX+0x18] (the list)
+        0xe8, _, _, _, _,                               // CALL   clear (FUN_140912b40)
+        0x48, 0x8d, 0x0d, _, _, _, _,                   // LEA    RCX,[steam accessor]
+        0xff, 0x15, _, _, _, _,                         // CALL   [SteamInternal_ContextInit]
+        0x4c, 0x8d, 0x43, _,                            // LEA    R8,[RBX+0x10] (filters)
+        0x48, 0x89, 0x5c, 0x24, _,                      // MOV    [RSP+0x20],RBX (response)
+        0xba, _, _, _, _,                               // MOV    EDX,573090
+        0x41, 0xb9, 0x01, 0x00, 0x00, 0x00              // MOV    R9D,1
+    ],
+};
+
+/// The server list's `ServerResponded(manager, request, index)` (`FUN_14074c880`, its vtable slot
+/// 0): appends the server.
+#[rustfmt::skip]
+pub const SERVER_LIST_RESPONDED: Aob = Aob {
+    finds: "the server list's ServerResponded (`FUN_14074c880`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x20,                   // MOV    [RSP+0x20],RBX
+        0x55, 0x56, 0x57,                               // PUSH   RBP,RSI,RDI
+        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, // PUSH   R12,R13,R14,R15
+        0x48, 0x8d, 0x6c, 0x24, _,                      // LEA    RBP,[RSP-0x27]
+        0x48, 0x81, 0xec, _, _, _, _,                   // SUB    RSP,0xf0
+        0x48, 0x8b, 0x05, _, _, _, _,                   // MOV    RAX,[security cookie]
+        0x48, 0x33, 0xc4,                               // XOR    RAX,RSP
+        0x48, 0x89, 0x45, _,                            // MOV    [RBP+0x17],RAX
+        0x41, 0x8b, 0xf8,                               // MOV    EDI,R8D (index)
+        0x48, 0x8b, 0xda,                               // MOV    RBX,RDX (request)
+        0x48, 0x8b, 0xf1,                               // MOV    RSI,RCX (manager)
+        0x33, 0xc0,                                     // XOR    EAX,EAX
+        0x44, 0x8b, 0xf0,                               // MOV    R14D,EAX
+        0x89, 0x44, 0x24, _,                            // MOV    [RSP+0x30],EAX
+        0x48, 0x8d, 0x0d, _, _, _, _,                   // LEA    RCX,[steam accessor]
+        0xff, 0x15, _, _, _, _,                         // CALL   [SteamInternal_ContextInit]
+        0x48, 0x8b, 0x08,                               // MOV    RCX,[RAX]
+        0x48, 0x8b, 0x01,                               // MOV    RAX,[RCX]
+        0x44, 0x8b, 0xc7,                               // MOV    R8D,EDI
+        0x48, 0x8b, 0xd3                                // MOV    RDX,RBX
+    ],
+};
+
+/// The server list's `ServerFailedToRespond(manager, request, index)` (`FUN_14074cd70`, its vtable
+/// slot 1): appends the server marked unresponsive.
+#[rustfmt::skip]
+pub const SERVER_LIST_FAILED: Aob = Aob {
+    finds: "the server list's ServerFailedToRespond (`FUN_14074cd70`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x08,                   // MOV    [RSP+0x8],RBX
+        0x48, 0x89, 0x6c, 0x24, 0x10,                   // MOV    [RSP+0x10],RBP
+        0x48, 0x89, 0x74, 0x24, 0x18,                   // MOV    [RSP+0x18],RSI
+        0x57,                                           // PUSH   RDI
+        0x48, 0x83, 0xec, 0x20,                         // SUB    RSP,0x20
+        0x48, 0x8b, 0xf1,                               // MOV    RSI,RCX (manager)
+        0x41, 0x8b, 0xd8,                               // MOV    EBX,R8D (index)
+        0x48, 0x8d, 0x0d, _, _, _, _,                   // LEA    RCX,[steam accessor]
+        0x48, 0x8b, 0xfa,                               // MOV    RDI,RDX (request)
+        0xff, 0x15, _, _, _, _,                         // CALL   [SteamInternal_ContextInit]
+        0x44, 0x8b, 0xc3                                // MOV    R8D,EBX
+    ],
+};

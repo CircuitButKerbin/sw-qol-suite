@@ -41,6 +41,7 @@ pub mod scroll_list_culling;
 pub mod settings;
 pub mod mirror_fix;
 pub mod transform_edit;
+pub mod vanilla_bugfixes;
 pub mod vehicle_file;
 
 /// Milliseconds since the system started (`GetTickCount64`): a cheap clock for "did this hook
