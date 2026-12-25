@@ -11,6 +11,7 @@ pub mod off {
     pub const ED_CAM_UP: usize = 0x2cc; // f32x3   (camera +0x254)
     pub const ED_CAM_RIGHT: usize = 0x2d8; // f32x3 (camera +0x260)
     pub const ED_CAM_FOV: usize = 0x2f0; // f32, full vertical angle in radians (camera +0x278)
+    pub const ED_SCENE: usize = 0x70; // ptr scene the workbench builds in (its export writes the vehicle with it, `FUN_140861cf0`)
     pub const ED_VEHICLE: usize = 0x1400; // ptr -> vehicle (ring of body ptrs at +0)
     pub const ED_PLACE_TRANSFORM: usize = 0x1460; // placement transform (what update_quaternion gets)
     pub const ED_PLACE_POS: usize = 0x1478; // i32x3 voxel           (transform +0x18)

@@ -36,3 +36,4 @@ pub mod ui;
 pub mod vehicle;
 pub mod voxel_tree;
 pub mod world_wrap;
+pub mod vehicle_xml;

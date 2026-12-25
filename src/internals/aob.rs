@@ -480,6 +480,46 @@ pub const LOAD_MENU_SELECTED_ENTRY: Aob = Aob {
     ],
 };
 
+/// The vehicle-to-XML writer (`FUN_140525e20(vehicle, scene+0x6568, scene+0xbb888, &text)`), what
+/// the workbench's export and save write files with. See `vehicle_xml`.
+#[rustfmt::skip]
+pub const VEHICLE_TO_XML: Aob = Aob {
+    finds: "entry of the vehicle-to-XML writer (`FUN_140525e20`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x08,                   // MOV    [RSP+0x8],RBX
+        0x48, 0x89, 0x74, 0x24, 0x18,                   // MOV    [RSP+0x18],RSI
+        0x48, 0x89, 0x7c, 0x24, 0x20,                   // MOV    [RSP+0x20],RDI
+        0x55,                                           // PUSH   RBP
+        0x48, 0x8b, 0xec,                               // MOV    RBP,RSP
+        0x48, 0x83, 0xec, _,                            // SUB    RSP,0x70
+        0x49, 0x8b, 0xf9,                               // MOV    RDI,R9 (&text)
+        0x48, 0x8b, 0xd9,                               // MOV    RBX,RCX (vehicle)
+        0x4c, 0x89, 0x45, _,                            // MOV    [RBP-0x40],R8
+        0x48, 0x89, 0x55, _,                            // MOV    [RBP-0x38],RDX
+        0xc7, 0x45, _, 0x01, 0x00, 0x00, 0x00,          // MOV    dword [RBP-0x30],1
+        0x33, 0xf6                                      // XOR    ESI,ESI
+    ],
+};
+
+/// The game's `free` for its aligned allocations (`FUN_140a679c8`): frees the block whose
+/// pointer is stored just before the data.
+#[rustfmt::skip]
+pub const GAME_ALIGNED_FREE: Aob = Aob {
+    finds: "the game's aligned `free` (`FUN_140a679c8`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x83, 0xec, 0x28,                         // SUB    RSP,0x28
+        0x48, 0x85, 0xc9,                               // TEST   RCX,RCX
+        0x74, 0x0d,                                     // JZ     (return)
+        0x48, 0x83, 0xe1, 0xf8,                         // AND    RCX,-8
+        0x48, 0x8b, 0x49, 0xf8,                         // MOV    RCX,[RCX-8]
+        0xe8, _, _, _, _,                               // CALL   free
+        0x48, 0x83, 0xc4, 0x28,                         // ADD    RSP,0x28
+        0xc3                                            // RET
+    ],
+};
+
 // ---------------------------------------------------------------------------------------
 // fast_translations
 
@@ -1788,3 +1828,4 @@ pub const SCENE_ADD_PHYSICS_STATIC: Aob = Aob {
         0x49, 0x89, 0x5e, 0x08                          // MOV  [R14+0x8],RBX
     ],
 };
+
