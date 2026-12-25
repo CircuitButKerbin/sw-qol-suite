@@ -16,6 +16,7 @@
 //! - `swqols_private` (cfg): set when `private/mod.rs` exists, so `lib.rs` includes the private
 //!   tweaks. That folder is a separate repository, ignored by the public one; without it the
 //!   suite builds without them. A build with them gets `.private` on the end of its version.
+//!   Setting `SWQOLS_NO_PRIVATE` (to anything but `0`) leaves them out even with the folder there.
 //!
 //! It also collects every translatable string in `src/` (and `private/`) into `$OUT_DIR/lang_template.csv`, which
 //! `i18n.rs` embeds and writes out as the template for translators. A string counts when it's a
@@ -177,7 +178,8 @@ fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
 
     // private tweaks
-    let private = root.join("private").join("mod.rs").is_file();
+    let no_private = std::env::var_os("SWQOLS_NO_PRIVATE").is_some_and(|v| !v.is_empty() && v != "0");
+    let private = !no_private && root.join("private").join("mod.rs").is_file();
     println!("cargo::rustc-check-cfg=cfg(swqols_private)");
     if private {
         println!("cargo:rustc-cfg=swqols_private");
@@ -251,6 +253,7 @@ fn main() {
     }
 
     println!("cargo:rerun-if-env-changed=SHA");
+    println!("cargo:rerun-if-env-changed=SWQOLS_NO_PRIVATE");
     println!("cargo:rerun-if-changed=src");
     // also notices the folder appearing or going away
     println!("cargo:rerun-if-changed=private");

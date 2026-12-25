@@ -29,7 +29,7 @@ below); `private/docs/` is only a stub pointing there.
 
 - Nothing outside `private/` may name a private tweak, its settings or its strings: the public
   code must build and read the same without the folder. Check both (`clippy` with and without
-  `private/`).
+  `private/`: `SWQOLS_NO_PRIVATE=1` leaves it out of a build).
 - Private tweaks follow the same rules, with their game knowledge kept inside `private/`: byte
   patterns in `private/aob.rs` (same `Aob` form), structures in their own module there. They use
   the public `crate::internals`, `crate::mem` and `crate::tweaks` freely.
@@ -203,7 +203,8 @@ is how to work by it. If the two disagree, `CONTRIBUTING` is right: say so and f
   nothing is merged from them, and work found there is split into `feat/*` and `fix/*` branches.
   `development` is never pushed to GitHub (the pre-push hook refuses it).
 - With `private/` present, a branch only compiles if it has the public code `private/` uses (now
-  `src/keybinds.rs`). Check other branches in a worktree, which has no `private/`.
+  `src/keybinds.rs`). Check other branches with `SWQOLS_NO_PRIVATE=1`, or in a worktree, which has
+  no `private/`.
 - If uncommitted changes that belong to something else are in the tree, don't carry them onto the
   new branch: ask, or use a separate worktree.
 - Check that a branch compiles before it is merged to the nightly. Merging and pushing are the
