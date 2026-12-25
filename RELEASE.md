@@ -17,14 +17,24 @@ key that git is set up to sign with (`git config user.signingkey`).
 
 The commands below use `0.4.2` as the example version.
 
-## 1. Prepare `main`
+## 1. Prepare the release branch
 
-1. Set `version` in `Cargo.toml`. The part before `+` must be the version you are releasing
-   (`0.4.2+XG-JEB` for `v0.4.2`); the workflow refuses a tag that doesn't match.
-2. In `CHANGELOG.md`, move the entries under `[Unreleased]` to a `## [0.4.2] - <date>` heading.
-3. Commit, push to `main`, and wait for the Autobuild run on that push to pass.
+Releases are made from a `vX.Y.x` branch, never from `nightly`.
+
+1. For a new minor version (`0.4.0`), branch `v0.4.x` off `nightly`. For a patch (`0.4.2`), use the
+   `v0.4.x` branch there is, with the bug fixes cherry-picked over from `nightly`
+   (`git cherry-pick -x`).
+2. On `v0.4.x`, in one commit:
+   - Set `version` in `Cargo.toml` (and `Cargo.lock`). The part before `+` must be the version you
+     are releasing (`0.4.2+XG-JEB` for `v0.4.2`); the workflow refuses a tag that doesn't match.
+   - In `CHANGELOG.md`, move the entries under `[Unreleased]` to a `## [0.4.2] - <date>` heading.
+3. Push `v0.4.x`, and wait for the Autobuild run on that push to pass.
+4. On `nightly`, give the changelog the same heading. After a new minor version, also set `version`
+   to the next nightly (`0.5.0-nightly+XG-JEB`).
 
 ## 2. Tag
+
+On `v0.4.x`, at the version bump commit:
 
 ```sh
 git tag -s v0.4.2 -m "v0.4.2"
@@ -85,9 +95,9 @@ maintainer's public key imported.
 ## If something goes wrong
 
 - **The run fails on "Check the tag matches the package version".** The tag and `Cargo.toml`
-  disagree. Fix `Cargo.toml` on `main`, then move the tag (below).
+  disagree. Fix `Cargo.toml` on the release branch, then move the tag (below).
 - **The draft is wrong, or the build failed.** Nothing is public yet. Delete the draft and the
-  tag, fix `main`, and tag again:
+  tag, fix the release branch, and tag again:
 
   ```sh
   gh release delete v0.4.2 -R CircuitButKerbin/sw-qol-suite --yes

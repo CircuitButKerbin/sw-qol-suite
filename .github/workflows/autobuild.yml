@@ -2,7 +2,8 @@ name: Autobuild
 
 on:
   push:
-    branches: [ "main" ]
+    # the rolling nightly, and the release branches (v0.4.x)
+    branches: [ "nightly", "v[0-9]+.[0-9]+.x" ]
     # a tag like v0.4.0 also makes the build a draft GitHub release "v0.4.0"
     tags: [ "v*" ]
 
@@ -40,7 +41,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/nightly' }}
       
       - name: Build
         run: cargo build --release --verbose
