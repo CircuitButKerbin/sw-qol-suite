@@ -10,7 +10,7 @@
 #![allow(clippy::many_single_char_names, clippy::similar_names)]
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 
 use hudhook::imgui::{sys, ImColor32, Ui, WindowFlags};
@@ -132,6 +132,8 @@ const ALWAYS: i32 = sys::ImGuiCond_Always as i32;
 /// Collects an overlay's primitives, then spreads them over as many draw lists as needed.
 pub struct Painter {
     prims: RefCell<Vec<Prim>>,
+    /// Screen offset (pixels) added to everything pushed: see [`Self::set_offset`].
+    offset: Cell<[f32; 2]>,
     /// The view everything is projected with.
     pub cam: Camera,
 }
@@ -139,11 +141,32 @@ pub struct Painter {
 impl Painter {
     #[must_use]
     pub fn new(cam: Camera) -> Self {
-        Self { prims: RefCell::new(vec![]), cam }
+        Self { prims: RefCell::new(vec![]), offset: Cell::new([0.0, 0.0]), cam }
     }
 
-    /// Adds an already projected primitive.
-    pub fn push(&self, prim: Prim) {
+    /// Moves everything drawn from now on by `offset` pixels on screen, until set again
+    /// (`[0.0, 0.0]` to stop). Used to draw overlapping things side by side.
+    pub fn set_offset(&self, offset: [f32; 2]) {
+        self.offset.set(offset);
+    }
+
+    /// Adds an already projected primitive (moved by the current [`offset`](Self::set_offset)).
+    pub fn push(&self, mut prim: Prim) {
+        let o = self.offset.get();
+        if o != [0.0, 0.0] {
+            let m = |p: &mut [f32; 2]| {
+                p[0] += o[0];
+                p[1] += o[1];
+            };
+            match &mut prim {
+                Prim::Line(a, b, ..) => {
+                    m(a);
+                    m(b);
+                },
+                Prim::Circle(c, ..) | Prim::Text(c, ..) => m(c),
+                Prim::Poly(points, _) => points.iter_mut().for_each(m),
+            }
+        }
         self.prims.borrow_mut().push(prim);
     }
 
