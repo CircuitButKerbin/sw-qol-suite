@@ -1395,7 +1395,7 @@ mod tests {
                 }
             }
         }
-        BodySnap { addr: 0, body_tf: [0.0; 16], vehicle_tf: [0.0; 16], comps, logic: vec![], vox: HashMap::new() }
+        BodySnap { addr: 0, index: 0, body_tf: [0.0; 16], vehicle_tf: [0.0; 16], comps, logic: vec![], vox: HashMap::new() }
     }
 
     /// `door_frame_corner`: an L of three voxels with its real buoyancy surfaces.
@@ -1464,7 +1464,7 @@ mod tests {
                 vox.entry(c.voxel(v)).or_insert(i);
             }
         }
-        BodySnap { addr: 0, body_tf: [0.0; 16], vehicle_tf: [0.0; 16], comps, logic: vec![], vox }
+        BodySnap { addr: 0, index: 0, body_tf: [0.0; 16], vehicle_tf: [0.0; 16], comps, logic: vec![], vox }
     }
 
     #[test]
@@ -1548,6 +1548,7 @@ mod tests {
     fn inside_a_wedge_is_solid() {
         let body = BodySnap {
             addr: 0,
+            index: 0,
             body_tf: [0.0; 16],
             vehicle_tf: [0.0; 16],
             comps: vec![Comp { addr: 0, pos: [0; 3], m: ID, def: wedge(), own_buoy: None }],
@@ -1593,7 +1594,7 @@ mod tests {
         for (c, s) in comps.iter_mut().zip(surfs) {
             c.own_buoy = Some(s);
         }
-        BodySnap { addr: 0, body_tf: [0.0; 16], vehicle_tf: [0.0; 16], comps, logic: vec![], vox: HashMap::new() }
+        BodySnap { addr: 0, index: 0, body_tf: [0.0; 16], vehicle_tf: [0.0; 16], comps, logic: vec![], vox: HashMap::new() }
     }
 
     /// Fills a dumped vehicle (`SWQOL_DUMP`) from the voxels in `SWQOL_AT` (`x,y,z;x,y,z`) and
@@ -1626,6 +1627,7 @@ mod tests {
     fn skin_of_a_block() {
         let body = BodySnap {
             addr: 0,
+            index: 0,
             body_tf: [0.0; 16],
             vehicle_tf: [0.0; 16],
             comps: vec![Comp { addr: 0, pos: [0; 3], m: ID, def: block(), own_buoy: None }],

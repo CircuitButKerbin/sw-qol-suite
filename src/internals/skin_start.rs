@@ -157,7 +157,7 @@ mod tests {
 
     fn body(cells: &[V3]) -> BodySnap {
         let comps = cells.iter().map(|&pos| Comp { addr: 0, pos, m: ID, def: block(), own_buoy: None }).collect();
-        BodySnap { addr: 0, body_tf: [0.0; 16], vehicle_tf: [0.0; 16], comps, logic: vec![], vox: HashMap::new() }
+        BodySnap { addr: 0, index: 0, body_tf: [0.0; 16], vehicle_tf: [0.0; 16], comps, logic: vec![], vox: HashMap::new() }
     }
 
     /// A 3×3×3 cube of blocks at z 2..=4, x and y −2..=0.

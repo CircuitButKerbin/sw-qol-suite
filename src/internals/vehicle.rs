@@ -388,6 +388,9 @@ impl Comp {
 
 pub struct BodySnap {
     pub addr: usize,
+    /// position in the vehicle's body ring (what the game numbers bodies by, e.g. the Merge
+    /// tool's colours: [`crate::internals::editor::merge_colour`])
+    pub index: usize,
     /// voxel -> vehicle space (m), then vehicle -> world
     pub body_tf: [f32; 16],
     pub vehicle_tf: [f64; 16],
@@ -530,6 +533,7 @@ pub unsafe fn read_bodies(editor: usize, defs: &mut HashMap<usize, Option<Arc<De
         let veh: usize = rd(body + off::BODY_VEHICLE);
         let mut snap = BodySnap {
             addr: body,
+            index: bi as usize,
             body_tf: rd(body + off::BODY_TF),
             vehicle_tf: if ok(veh) { rd(veh + off::VEHICLE_TF) } else { IDENTITY_D },
             comps: vec![],

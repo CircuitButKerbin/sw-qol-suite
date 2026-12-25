@@ -62,6 +62,28 @@ pub const MODE_PAINT: i32 = 10;
 pub const MODE_LOGIC: i32 = 4;
 /// Value of [`off::ED_MODE`] with the selection tool.
 pub const MODE_SELECT: i32 = 8;
+/// Value of [`off::ED_MODE`] with the Merge tool, which colours each body ([`merge_colour`]).
+pub const MODE_MERGE: i32 = 5;
+
+/// The colour the Merge tool gives the body at `index` in the vehicle's body ring
+/// ([`crate::internals::vehicle::BodySnap::index`]), as RGB. Read from the editor's draw
+/// (`FUN_140842360`, 1.15.32): red, green, blue, yellow, magenta, cyan for the first six, then
+/// each channel `(index × k + index × k / 255) mod 256` with k = 0x29, 0x47, 0x34.
+#[must_use]
+pub fn merge_colour(index: usize) -> [u8; 3] {
+    const FIRST: [[u8; 3]; 6] =
+        [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255, 0, 255], [0, 255, 255]];
+    if let Some(&c) = FIRST.get(index) {
+        return c;
+    }
+    // the game works in 32 bits and keeps the low byte of each part
+    #[allow(clippy::cast_possible_truncation)]
+    let channel = |k: u32| {
+        let n = (index as u32).wrapping_mul(k);
+        (n as u8).wrapping_add((n / 0xff) as u8)
+    };
+    [channel(0x29), channel(0x47), channel(0x34)]
+}
 /// Value of [`off::ED_MODE`] in the microcontroller editor, which gets the UI events then.
 pub const MODE_MICROCONTROLLER: i32 = 9;
 /// Value of [`off::ED_SELECT_STATE`] while the selection tool has nothing picked up (1: it is

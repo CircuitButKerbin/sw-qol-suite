@@ -5,6 +5,7 @@ use hudhook::imgui::{ImColor32, Ui};
 
 use super::{Frame, Group, Layer, Opt};
 use crate::i18n::mark;
+use crate::internals::editor::merge_colour;
 use crate::internals::vehicle::{self, BodySnap, M3, V3};
 use crate::overlay::{convex_hull, in_convex, Painter, Prim, ORANGE};
 use crate::tweaks::Defaults;
@@ -22,7 +23,14 @@ static INV_TOOLTIP: Opt = Opt::sub(
     mark("Hovering a marked block shows the block type and transform."),
 );
 
-static GROUP: Group = Group { tab: mark("Invisible"), show: &SHOW_INVISIBLE, options: &[&INV_FILL, &INV_TOOLTIP] };
+static INV_BODY_COLOUR: Opt = Opt::sub(
+    "invisible_body_colour",
+    mark("Colour by body"),
+    mark("Colours each block by the body (subgrid) it is on, as the Merge tool colours bodies."),
+);
+
+static GROUP: Group =
+    Group { tab: mark("Invisible"), show: &SHOW_INVISIBLE, options: &[&INV_FILL, &INV_TOOLTIP, &INV_BODY_COLOUR] };
 
 /// Longest `mm_string` (names, labels) we'll copy out of the game.
 const MAX_STRING: u32 = 256;
@@ -150,13 +158,22 @@ impl InvisibleBlocks {
         }
 
         let hovered = hovered.map(|(i, _)| i);
+        let by_body = INV_BODY_COLOUR.get();
         for (i, (corners, centre, hull)) in shapes.into_iter().enumerate() {
             let hot = hovered == Some(i);
+            let [r, g, b] = if by_body {
+                merge_colour(bodies[self.blocks[i].body].index).map(|c| f32::from(c) / 255.0)
+            } else {
+                [ORANGE[0], ORANGE[1], ORANGE[2]]
+            };
             if let Some(hull) = hull.filter(|_| INV_FILL.get()) {
                 let alpha = if hot { 0.4 } else { 0.18 };
-                p.push(Prim::Poly(hull, ImColor32::from([1.0, 0.55, 0.1, alpha]).to_bits()));
+                p.push(Prim::Poly(hull, ImColor32::from([r, g, b, alpha]).to_bits()));
             }
-            let (col, thickness) = if hot { ([1.0, 0.8, 0.3, 1.0], 2.5) } else { (ORANGE, 1.5) };
+            // hovered: lighter and thicker
+            let lighter = |c: f32| c + (1.0 - c) * 0.5;
+            let (col, thickness) =
+                if hot { ([lighter(r), lighter(g), lighter(b), 1.0], 2.5) } else { ([r, g, b, ORANGE[3]], 1.5) };
             for a in 0..8usize {
                 for axis in 0..3 {
                     let b = a | 1 << axis;

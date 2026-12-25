@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - The suite's keys no longer fire while typing into one of its text fields, and left and right Ctrl/Shift/Alt are treated the same.
 - Compartments (Compartment overlay, Vehicle Properties' spawner capacities) are worked out from the pieces' shapes, the way the game's room crawl bounds them: sloped surfaces (wedges, pyramids, sloped windows) now close a compartment, and a triangle covers only its half of a face, so a gap beside it is found. The overlay looks on the camera's side of a slope.
 - Compartment overlay, Find holes: the holes are the fewest faces that part the compartment from the outside, found the same wherever in the compartment the camera is. A missing block shows as its one open face, not as a wall of holes across the compartment that moved with the camera. Gaps up to 5 voxels across count as holes; a wider opening is open space.
+- Invisible Blocks overlay: blocks are coloured by the body (subgrid) they are on, in the Merge tool's colours (option "Colour by body").
 
 ### Fixed
 - Disable Placement Support Check doing nothing as a swml mod alongside Editor QOLs (Smart Piping), and turning it off then likely crashing the game.
