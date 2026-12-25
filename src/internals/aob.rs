@@ -1829,3 +1829,176 @@ pub const SCENE_ADD_PHYSICS_STATIC: Aob = Aob {
     ],
 };
 
+// workbench_thread
+
+/// `c_application_state_game`'s step selector `(game, _, application, network)`
+/// (`FUN_1408b0b60`): runs the client or the server step. Called by the main thread's frame
+/// update, or by the update thread's job (`FUN_1408ad4e0`, holding the thread's ticket lock)
+/// while the player is in the world. stormworks-internals `notes/client-tick-queue.md`.
+#[rustfmt::skip]
+pub const STEP_SELECTOR: Aob = Aob {
+    finds: "`c_application_state_game`'s step selector (`FUN_1408b0b60`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x20,                   // MOV    [RSP+0x20],RBX
+        0x4c, 0x89, 0x44, 0x24, 0x18,                   // MOV    [RSP+0x18],R8
+        0x48, 0x89, 0x54, 0x24, 0x10,                   // MOV    [RSP+0x10],RDX
+        0x55, 0x56, 0x57,                               // PUSH   RBP,RSI,RDI
+        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, // PUSH   R12,R13,R14,R15
+        0x48, 0x8b, 0xec,                               // MOV    RBP,RSP
+        0x48, 0x83, 0xec, _,                            // SUB    RSP,0x70
+        0x0f, 0x29, 0x74, 0x24, _,                      // MOVAPS [RSP+0x60],XMM6
+        0x4d, 0x8b, 0xe9,                               // MOV    R13,R9 (network)
+        0x4d, 0x8b, 0xe0,                               // MOV    R12,R8 (application)
+        0x48, 0x8b, 0xf2,                               // MOV    RSI,RDX
+        0x4c, 0x8b, 0xf1,                               // MOV    R14,RCX (game)
+        0x48, 0x8d, 0xba, _, _, _, _,                   // LEA    RDI,[RDX+0x1a0] (profiler)
+        0x48, 0x89, 0x7d, _,                            // MOV    [RBP-0x40],RDI
+        0x33, 0xd2,                                     // XOR    EDX,EDX
+        0x48, 0x8b, 0xcf,                               // MOV    RCX,RDI
+        0xe8, _, _, _, _,                               // CALL   FUN_14020d590
+        0x41, 0xff, 0x86, _, _, _, _                    // INC    dword ptr [R14+0xcdd38]
+    ],
+};
+
+/// In the step selector: the test of the "is server" byte (`DAT_140dc35af`: singleplayer or
+/// hosting) that picks the client step. `IS_SERVER_CMP` is the `CMP byte ptr [rip+rel32],0`
+/// (`80 3D rel32 00`).
+#[rustfmt::skip]
+pub const IS_SERVER_CHECK: Aob = Aob {
+    finds: "the step selector's test of the \"is server\" byte (in `FUN_1408b0b60`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x45, 0x33, 0xc0,                               // XOR    R8D,R8D
+        0x33, 0xd2,                                     // XOR    EDX,EDX
+        0x48, 0x8b, 0xcf,                               // MOV    RCX,RDI
+        0xe8, _, _, _, _,                               // CALL   FUN_14020d870 (profiler)
+        0x80, 0x3d, _, _, _, _, 0x00,                   // CMP    byte ptr [is server],0
+        0x0f, 0x85, _, _, _, _,                         // JNZ    server step
+        0xe8, _, _, _, _,                               // CALL   FUN_14017d0a0
+        0x49, 0x8d, 0x86, _, _, _, _,                   // LEA    RAX,[R14+0xce7b8]
+        0x48, 0x89, 0x44, 0x24, 0x20,                   // MOV    [RSP+0x20],RAX
+        0x4d, 0x8b, 0xcd,                               // MOV    R9,R13
+        0x4d, 0x8b, 0xc4,                               // MOV    R8,R12
+        0x48, 0x8b, 0xd6                                // MOV    RDX,RSI
+    ],
+};
+pub const IS_SERVER_CMP: usize = 13;
+
+/// `c_application_state_game`'s sub-state switch `(game, _, application)` (`FUN_1408b2180`),
+/// run from the frame update when the wanted sub-state differs from the current one. When it
+/// leaves the simulation it stops the update thread (`FUN_1408b1e00`, the call at
+/// `SUBSTATE_SWITCH_STOP_CALL`); when it enters it, it starts it again.
+#[rustfmt::skip]
+pub const SUBSTATE_SWITCH: Aob = Aob {
+    finds: "`c_application_state_game`'s sub-state switch (`FUN_1408b2180`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x89, 0x5c, 0x24, 0x08,                   // MOV    [RSP+0x8],RBX
+        0x48, 0x89, 0x6c, 0x24, 0x10,                   // MOV    [RSP+0x10],RBP
+        0x48, 0x89, 0x74, 0x24, 0x18,                   // MOV    [RSP+0x18],RSI
+        0x57,                                           // PUSH   RDI
+        0x48, 0x83, 0xec, 0x30,                         // SUB    RSP,0x30
+        0x8b, 0x81, _, _, _, _,                         // MOV    EAX,[RCX+0x2f8] (index)
+        0x49, 0x8b, 0xf8,                               // MOV    RDI,R8
+        0x48, 0x8b, 0xea,                               // MOV    RBP,RDX
+        0x48, 0x8b, 0xd9,                               // MOV    RBX,RCX
+        0x39, 0x81, _, _, _, _,                         // CMP    [RCX+0x2fc],EAX (wanted)
+        0x0f, 0x84, _, _, _, _,                         // JZ     return
+        0x48, 0x8b, 0x89, _, _, _, _,                   // MOV    RCX,[RCX+0x2f0] (current)
+        0x48, 0x85, 0xc9,                               // TEST   RCX,RCX
+        0x74, _,                                        // JZ
+        0x48, 0x3b, 0x8b, _, _, _, _,                   // CMP    RCX,[RBX+0xce338] (simulation)
+        0x75, _,                                        // JNZ
+        0x80, 0xbb, _, _, _, _, 0x00,                   // CMP    byte ptr [RBX+0x2d1],0
+        0x74, _,                                        // JZ
+        0x48, 0x8b, 0xcb,                               // MOV    RCX,RBX
+        0xe8, _, _, _, _                                // CALL   FUN_1408b1e00 (stop the update thread)
+    ],
+};
+pub const SUBSTATE_SWITCH_STOP_CALL: usize = 80;
+
+/// The application's per-frame function `(application, window)` (`FUN_140943f60`), on the main
+/// thread: polls input, runs the application state's update (vtable slot 6) and render (slot 7),
+/// then swaps buffers.
+#[rustfmt::skip]
+pub const APP_FRAME: Aob = Aob {
+    finds: "the application's per-frame function (`FUN_140943f60`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x40, 0x53,                                     // PUSH   RBX
+        0x55, 0x56, 0x57,                               // PUSH   RBP,RSI,RDI
+        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, // PUSH   R12,R13,R14,R15
+        0x48, 0x83, 0xec, _,                            // SUB    RSP,0x28
+        0x48, 0x8b, 0xf2,                               // MOV    RSI,RDX (window)
+        0x48, 0x8b, 0xf9,                               // MOV    RDI,RCX (application)
+        0xe8, _, _, _, _,                               // CALL   FUN_14017d0a0 (clock)
+        0x45, 0x33, 0xe4,                               // XOR    R12D,R12D
+        0x44, 0x89, 0xa6, _, _, _, _,                   // MOV    [RSI+0x298],R12D
+        0x4c, 0x8b, 0x86, _, _, _, _,                   // MOV    R8,[RSI+0x2b8]
+        0x4c, 0x89, 0x86, _, _, _, _,                   // MOV    [RSI+0x2a0],R8
+        0x48, 0x89, 0x86, _, _, _, _,                   // MOV    [RSI+0x2b8],RAX
+        0x4c, 0x8d, 0xaf, _, _, _, _                    // LEA    R13,[RDI+0x50a8]
+    ],
+};
+
+/// `c_application_state_game`'s render `(game, _, application)` (`FUN_1408b2320`, vtable slot
+/// 7), on the main thread: draws the current sub-state.
+#[rustfmt::skip]
+pub const GAME_STATE_RENDER: Aob = Aob {
+    finds: "`c_application_state_game`'s render (`FUN_1408b2320`, vtable slot 7)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x40, 0x53,                                     // PUSH   RBX
+        0x48, 0x83, 0xec, _,                            // SUB    RSP,0x40
+        0x48, 0x89, 0x6c, 0x24, _,                      // MOV    [RSP+0x50],RBP
+        0x48, 0x8b, 0xea,                               // MOV    RBP,RDX
+        0x48, 0x89, 0x74, 0x24, _,                      // MOV    [RSP+0x58],RSI
+        0x48, 0x8b, 0xf1,                               // MOV    RSI,RCX (game)
+        0x48, 0x8b, 0x89, _, _, _, _,                   // MOV    RCX,[RCX+0x2f0] (current sub-state)
+        0x48, 0x89, 0x7c, 0x24, _,                      // MOV    [RSP+0x60],RDI
+        0x4c, 0x89, 0x7c, 0x24, _,                      // MOV    [RSP+0x30],R15
+        0x4d, 0x8b, 0xf8,                               // MOV    R15,R8
+        0x48, 0x8b, 0x86, _, _, _, _,                   // MOV    RAX,[RSI+0xce338] (simulation)
+        0x48, 0x3b, 0xc8,                               // CMP    RCX,RAX
+        0x75, _,                                        // JNZ
+        0x80, 0xb8, _, _, _, _, 0x00                    // CMP    byte ptr [RAX+0x3b58],0
+    ],
+};
+
+/// In the client step (`FUN_1408d0bf0`): the most milliseconds one call accounts for,
+/// `min(now - clock, 100)`. `STEP_TIME_CAP_VALUE` is the `imm32` of `MOV R10D,100`. The same
+/// register is then reused as the upper bound of the tick interval measured from the server.
+#[rustfmt::skip]
+pub const STEP_TIME_CAP: Aob = Aob {
+    finds: "the client step's 100 ms cap on the time one call runs ticks for (in `FUN_1408d0bf0`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x2b, 0x8e, _, _, _, _,                         // SUB    ECX,[RSI+0xce650] (clock)
+        0x41, 0xba, 0x64, 0x00, 0x00, 0x00,             // MOV    R10D,100
+        0x45, 0x8b, 0xf2,                               // MOV    R14D,R10D
+        0x41, 0x3b, 0xca,                               // CMP    ECX,R10D
+        0x44, 0x0f, 0x42, 0xf1                          // CMOVC  R14D,ECX
+    ],
+};
+pub const STEP_TIME_CAP_VALUE: usize = 8;
+
+/// In the client step (`FUN_1408d0bf0`): the most world ticks one call runs, `min(n, 10)`.
+/// `STEP_TICK_CAP_VALUE` is the `imm32` of `MOV R15D,10`.
+#[rustfmt::skip]
+pub const STEP_TICK_CAP: Aob = Aob {
+    finds: "the client step's cap of 10 world ticks per call (in `FUN_1408d0bf0`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x41, 0xf7, 0xf0,                               // DIV    R8D (elapsed / interval)
+        0x8b, 0xcf,                                     // MOV    ECX,EDI
+        0x85, 0xc0,                                     // TEST   EAX,EAX
+        0x0f, 0x45, 0xc8,                               // CMOVNZ ECX,EAX
+        0x41, 0xbf, 0x0a, 0x00, 0x00, 0x00,             // MOV    R15D,10
+        0x41, 0x3b, 0xcf,                               // CMP    ECX,R15D
+        0x44, 0x0f, 0x42, 0xf9                          // CMOVC  R15D,ECX
+    ],
+};
+pub const STEP_TICK_CAP_VALUE: usize = 12;
+
+// ---------------------------------------------------------------------------------------

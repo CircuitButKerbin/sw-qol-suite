@@ -15,6 +15,7 @@ pub mod editor;
 pub mod file_list;
 pub mod map;
 pub mod joint;
+pub mod game_step;
 pub mod menu;
 pub mod microcontroller;
 pub mod mm_string;

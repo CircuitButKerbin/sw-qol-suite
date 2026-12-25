@@ -46,6 +46,7 @@ use tweaks::editor_paint::EditorPaintTweak;
 use tweaks::paint_copy::PaintCopyTweak;
 use tweaks::editor_placement::EditorPlacementTweak;
 use tweaks::editor_show_hidden::ShowHiddenComponents;
+use tweaks::workbench_thread::WorkbenchThreadTweak;
 use tweaks::fast_loading_animations::FastLoadingAnimationsTweak;
 use tweaks::fullscreen::FullscreenTweak;
 use tweaks::invalid_position_fixes::InvalidPositionFixesTweak;
@@ -323,6 +324,7 @@ impl MainHud {
                 this.add_tweak::<ExperimentalLoadingOptimizations>(&process.region);
                 this.add_tweak::<MapLagTweak>(&process.region);
                 this.add_tweak::<FastLoadingAnimationsTweak>(&process.region);
+                this.add_tweak::<WorkbenchThreadTweak>(&process.region);
                 this.add_tweak::<FullscreenTweak>(&process.region);
                 this.add_tweak::<DevModeTweak>(&process.region);
                 if PROFILER {

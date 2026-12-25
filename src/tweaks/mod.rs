@@ -44,6 +44,7 @@ pub mod transform_edit;
 pub mod vanilla_bugfixes;
 pub mod vehicle_file;
 pub mod vehicle_properties;
+pub mod workbench_thread;
 
 /// Milliseconds since the system started (`GetTickCount64`): a cheap clock for "did this hook
 /// run recently".

@@ -142,6 +142,13 @@ type BuildGeometryFn = extern "system" fn(usize, usize, usize);
 /// `(editor, _, application, &sub-state index, events to logic, events to game)`
 type UpdateFn = extern "system" fn(usize, usize, usize, usize, usize, usize);
 static UPDATE_FN: FnSlot<UpdateFn> = FnSlot::new();
+/// [`update_hook`] is in place, so `workbench_thread` can rely on it.
+static UPDATE_HOOKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the editor's per-frame update is hooked (by this tweak, which lends the hook).
+pub(crate) fn editor_update_hooked() -> bool {
+    UPDATE_HOOKED.load(Ordering::Acquire)
+}
 
 const KEY_GROUP: &str = mark("Sign Paint");
 
@@ -154,6 +161,11 @@ static PASTE: Keybind = Keybind::press("sign_paint_paste", KEY_GROUP, mark("Past
 static ROTATE: Keybind = Keybind::press("sign_paint_rotate", KEY_GROUP, mark("Rotate"), Chord::key(Key::R));
 
 extern "system" fn update_hook(editor: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize) {
+    // the client step called it on the world's update thread, which `workbench_thread` keeps
+    // running in the workbench; the main thread calls it instead
+    if super::workbench_thread::skip_editor_update() {
+        return;
+    }
     unsafe {
         if ENABLED.load(Ordering::Relaxed)
             && ok(editor)
@@ -1099,6 +1111,7 @@ impl Tweak for PaintCopyTweak {
         let addr = aob::EDITOR_UPDATE.find(builder.region)?;
         // SAFETY: the pattern matches the entry of the editor's per-frame update.
         let update_detour = unsafe { UPDATE_FN.hook(addr, update_hook)? };
+        UPDATE_HOOKED.store(true, Ordering::Release);
 
         // FUN_1404bde40: rebuild the mesh of every body in the vehicle
         let rebuild = aob::REBUILD_BODY_MESHES.find(builder.region)?;
@@ -1134,6 +1147,9 @@ impl Tweak for PaintCopyTweak {
     fn uninit(&mut self) -> anyhow::Result<()> {
         ENABLED.store(false, Ordering::Relaxed);
         SIGN_PAINT_WANTS_INPUT.store(false, Ordering::Release);
+        // `workbench_thread` relies on this hook while it keeps the world's thread running
+        UPDATE_HOOKED.store(false, Ordering::Release);
+        super::workbench_thread::end_kept()?;
         unsafe { self.update_detour.disable()? };
         Ok(())
     }
