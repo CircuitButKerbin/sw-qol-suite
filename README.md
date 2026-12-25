@@ -40,6 +40,9 @@ Unzip and run swqols-inject.exe to run.
 
 To check that a download was built by this repository's GitHub workflow, run `gh attestation verify <file> -R CircuitButKerbin/sw-qol-suite` on the zip, DLL file, or the injector (requires the [GitHub CLI](https://cli.github.com)).
 
+### Building on NixOS
+`shell.nix` has what the build needs: run `nix-shell`, then `cargo xwin build --release`. The DLL and the injector end up in `target/x86_64-pc-windows-msvc/release`.
+
 ## Basic Usage
 Launch Stormworks, and run `swqols-inject.exe`<br/>
 These windows should appear ingame:
