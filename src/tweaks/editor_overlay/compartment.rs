@@ -9,10 +9,10 @@ use std::hash::{Hash, Hasher};
 use hudhook::imgui::{Key, Ui};
 
 use super::{Frame, Group, Layer, Opt};
-use crate::i18n::{mark, tr, tr1, trf};
+use crate::i18n::{mark, tr, trf};
 use crate::internals::compartment::{self, step, FaceMap, Fill, Hole};
 use crate::internals::editor;
-use crate::internals::vehicle::{add, BodySnap, V3};
+use crate::internals::vehicle::{add, water, BodySnap, V3};
 use crate::keybinds::{Chord, Keybind};
 use crate::overlay::{Painter, CYAN, GREEN, ORANGE, RED};
 use crate::tweaks::Defaults;
@@ -30,7 +30,10 @@ static SHOW: Opt = Opt::new(
 static HOLES: Opt = Opt::sub(
     "compartment_holes",
     mark("Find holes"),
-    mark("If the compartment isn't sealed, look for the holes that let it out (slower)."),
+    mark(
+        "If the compartment isn't sealed, look for the holes that let it out: gaps in its\n\
+         walls up to 5 voxels across (slower).",
+    ),
 );
 static GROUP: Group = Group { tab: mark("Compartment"), show: &SHOW, options: &[&HOLES] };
 
@@ -38,8 +41,6 @@ static GROUP: Group = Group { tab: mark("Compartment"), show: &SHOW, options: &[
 pub(crate) static TOGGLE_KEY: Keybind =
     Keybind::press("compartment_view_toggle", mark("Overlays"), mark("Show/Hide Compartment View"), Chord::key(Key::C).alt());
 
-/// Most holes looked for before giving up.
-const MAX_HOLES: usize = 32;
 /// Most voxels a compartment may have before working it out is given up.
 const MAX_VOXELS: usize = 300_000;
 
@@ -99,11 +100,13 @@ impl Layer for CompartmentView {
         let cam = editor::camera(frame.editor).pos;
         // the body whose walls the camera is among, first body first
         let here = frame.bodies.iter().zip(&self.maps).enumerate().find_map(|(bi, (body, map))| {
-            let v = body.world_to_voxel(cam)?;
-            let v: V3 = v.map(|c| c.round() as i32);
-            map.contains(v).then_some((bi, v))
+            let f = body.world_to_voxel(cam)?;
+            let v: V3 = f.map(|c| c.round() as i32);
+            // where in the voxel: in one a slope cuts, that picks the side
+            let at: [f64; 3] = std::array::from_fn(|i| f[i] - f64::from(v[i]));
+            map.contains(v).then_some((bi, v, at))
         });
-        let Some((bi, v)) = here else {
+        let Some((bi, v, at)) = here else {
             self.fill = None;
             self.status = Some((tr("Compartment view: the camera is outside the vehicle.").to_owned(), ORANGE));
             return;
@@ -111,13 +114,14 @@ impl Layer for CompartmentView {
 
         let holes = HOLES.get();
         let reuse = match &self.fill {
-            Some((b, at, fill)) if *b == bi && self.holes_searched == holes => {
-                *at == v || matches!(fill, Fill::Sealed { cells, .. } | Fill::Open { cells, .. } if cells.contains(&v))
+            // a voxel a slope cuts can hold two spaces: work it out again there
+            Some((b, from, fill)) if *b == bi && self.holes_searched == holes && !self.maps[bi].is_cut(v) => {
+                *from == v || matches!(fill, Fill::Sealed { cells, .. } | Fill::Open { cells, .. } if cells.contains(&v))
             },
             _ => false,
         };
         if !reuse {
-            let fill = compartment::fill(&self.maps[bi], v, if holes { MAX_HOLES } else { 0 }, MAX_VOXELS);
+            let fill = compartment::fill_at(&self.maps[bi], v, at, holes, MAX_VOXELS);
             self.fill = Some((bi, v, fill));
             self.holes_searched = holes;
         }
@@ -128,29 +132,25 @@ impl Layer for CompartmentView {
             Fill::Solid => (tr("Compartment view: the camera is inside a solid block.").to_owned(), ORANGE),
             Fill::Outside => (tr("Compartment view: the camera is outside the vehicle.").to_owned(), ORANGE),
             Fill::TooBig => (tr("Compartment view: too big to work out (open to the outside?).").to_owned(), ORANGE),
-            Fill::Sealed { cells, litres } => {
+            Fill::Sealed { cells, units } => {
                 walls(frame.painter, body, map, cells, &HashSet::new());
-                (trf("Compartment: {} L ({} voxels), sealed (doors counted as closed).", &[&format!("{litres:.1}"), &cells.len()]), GREEN)
+                (trf("Compartment: {} L ({} voxels), sealed (doors counted as closed).", &[&format!("{:.1}", units * f64::from(water::LITRES_PER_UNIT)), &cells.len()]), GREEN)
             },
-            Fill::Open { holes: found, closed, cells, litres } => {
+            Fill::Open { holes: found, closed, cells, units } => {
                 let plugged: HashSet<Hole> = found.iter().copied().collect();
                 walls(frame.painter, body, map, cells, &plugged);
                 for h in found {
                     hole(frame.painter, body, *h);
                 }
-                let text = if found.is_empty() {
-                    if holes {
-                        tr("Compartment view: not inside a compartment (open space).").to_owned()
-                    } else {
-                        tr("Compartment view: not sealed. Turn on Find holes to mark the holes.").to_owned()
-                    }
-                } else if *closed {
+                let text = if *closed {
                     trf(
-                        "Compartment: not sealed, {} holes. Closing them would give {} L ({} voxels).",
-                        &[&found.len(), &format!("{litres:.1}"), &cells.len()],
+                        "Compartment: not sealed, {} faces open. Closing them would give {} L ({} voxels).",
+                        &[&found.len(), &format!("{:.1}", units * f64::from(water::LITRES_PER_UNIT)), &cells.len()],
                     )
+                } else if holes {
+                    tr("Compartment view: not inside a compartment (open space).").to_owned()
                 } else {
-                    tr1("Compartment: not sealed, more than {} holes found.", found.len())
+                    tr("Compartment view: not sealed. Turn on Find holes to mark the holes.").to_owned()
                 };
                 (text, RED)
             },
@@ -186,7 +186,8 @@ fn across(d: u8) -> (u8, u8) {
 /// in the same plane (so a flat wall is one outline, not a grid). Doors, which count as closed,
 /// are outlined in their own colour.
 fn walls(painter: &Painter, body: &BodySnap, map: &FaceMap, cells: &HashSet<V3>, plugged: &HashSet<Hole>) {
-    let is_wall = |p: V3, d: u8| cells.contains(&p) && (map.sealed(p, d) || plugged.contains(&Hole { voxel: p, dir: d }));
+    // a face a triangle half covers is outlined whole
+    let is_wall = |p: V3, d: u8| cells.contains(&p) && (map.covered(p, d) || plugged.contains(&Hole { voxel: p, dir: d }));
     for &p in cells {
         for d in 0..6u8 {
             if !is_wall(p, d) {

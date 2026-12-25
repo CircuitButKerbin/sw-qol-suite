@@ -153,9 +153,9 @@ fn summary(ui: &Ui, stats: &VehicleStats) {
         .resources
         .iter()
         .filter(|r| matches!(r.resource, Resource::Fluid(_)) && r.compartment.is_none())
-        .map(|r| f64::from(r.capacity * r.fill * water::MASS_PER_LITRE))
+        .map(|r| f64::from(r.capacity * r.fill * water::MASS_PER_UNIT))
         .sum();
-    let rooms: f64 = in_rooms.values().map(|a| f64::from(a * water::COMPARTMENT_MASS_PER_LITRE)).sum();
+    let rooms: f64 = in_rooms.values().map(|a| f64::from(a * water::COMPARTMENT_MASS_PER_UNIT)).sum();
     let wet = stats.dry_mass + stats.rocket_fuel_mass + tanks + rooms;
 
     ui.text(trf("{} components, {} bodies", &[&stats.components, &stats.bodies]));
@@ -201,12 +201,14 @@ fn summary(ui: &Ui, stats: &VehicleStats) {
         groups.entry(part.resource).or_default().push(i);
     }
     for (resource, indices) in groups {
-        let (name, unit) = match resource {
+        // fluids are kept in the game's units and shown in litres, as the game shows them
+        let (name, unit, scale) = match resource {
             Resource::Fluid(f) => (
                 usize::try_from(f).ok().and_then(|i| water::FLUID_NAMES.get(i)).map_or_else(|| tr1("Fluid {}", f), |n| tr(n).to_owned()),
                 "L",
+                water::LITRES_PER_UNIT,
             ),
-            Resource::Electric => (tr("Electric").to_owned(), ""),
+            Resource::Electric => (tr("Electric").to_owned(), "", 1.0),
         };
         // a compartment counts once however many spawners fill it
         let mut seen: HashSet<Room> = HashSet::new();
@@ -230,27 +232,27 @@ fn summary(ui: &Ui, stats: &VehicleStats) {
         let percent = if capacity > 0.0 { set / capacity * 100.0 } else { 0.0 };
         let label = trf(
             "{}: {} / {} {} ({}%), {} parts",
-            &[&name, &format!("{set:.1}"), &format!("{capacity:.1}"), &unit, &format!("{percent:.0}"), &indices.len()],
+            &[&name, &format!("{:.1}", set * scale), &format!("{:.1}", capacity * scale), &unit, &format!("{percent:.0}"), &indices.len()],
         );
         if let Some(_node) = ui.tree_node_config(format!("{label}###res{resource:?}")).push() {
             for &i in &indices {
-                part_line(ui, &stats.resources[i], unit, in_rooms.get(&i).copied());
+                part_line(ui, &stats.resources[i], unit, scale, in_rooms.get(&i).copied());
             }
         }
     }
 }
 
-/// One tank, battery or fluid spawner in the Resources list.
-fn part_line(ui: &Ui, part: &vehicle::ResourcePart, unit: &str, in_room: Option<f32>) {
+/// One tank, battery or fluid spawner in the Resources list; `scale` turns its amounts into `unit`.
+fn part_line(ui: &Ui, part: &vehicle::ResourcePart, unit: &str, scale: f32, in_room: Option<f32>) {
     let (text, tip) = match part.compartment {
         None => (
-            format!("{}: {:.1} / {:.1} {unit} ({:.0}%)", part.name, part.capacity * part.fill, part.capacity, part.fill * 100.0),
+            format!("{}: {:.1} / {:.1} {unit} ({:.0}%)", part.name, part.capacity * part.fill * scale, part.capacity * scale, part.fill * 100.0),
             part.gas_in_liquid_tank.then(|| tr("A gas in a liquid tank: the game fills it to only 1/60 of this at spawn.").to_owned()),
         ),
         Some(Room::Sealed { .. }) => (
             trf(
                 "{}: {} / {} L compartment ({}%)",
-                &[&part.name, &format!("{:.1}", in_room.unwrap_or(0.0)), &format!("{:.1}", part.capacity), &format!("{:.0}", part.fill * 100.0)],
+                &[&part.name, &format!("{:.1}", in_room.unwrap_or(0.0) * scale), &format!("{:.1}", part.capacity * scale), &format!("{:.0}", part.fill * 100.0)],
             ),
             Some(tr("A fluid spawner fills the compartment it opens into, up to its % of the\ncompartment's capacity (less if spawners before it filled it already).").to_owned()),
         ),

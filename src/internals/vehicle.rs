@@ -699,11 +699,16 @@ pub mod water {
     pub const TYPE_SPAWNER: i32 = 7; // fluid spawner: fills the compartment it opens into
     pub const COMP_FLUID: usize = 0x588; // i32 fluid id (see `FLUID_NAMES`)
     pub const COMP_FILL: usize = 0x590; // f32 0..1, the panel's "%" slider
-    pub const LITRES_PER_VOXEL: f32 = 0.015625 * 100.0;
-    /// Mass of a litre of any fluid in a tank or pipe (measured in game, not traced in the code).
-    pub const MASS_PER_LITRE: f32 = 0.1;
-    /// Mass of a litre of fluid in a compartment (measured in game, not traced in the code).
-    pub const COMPARTMENT_MASS_PER_LITRE: f32 = 0.2;
+    /// A fluid volume's capacity per voxel, in the game's own unit (what `+0x5a0` and a room's
+    /// capacity hold).
+    pub const UNITS_PER_VOXEL: f32 = 0.015625 * 100.0;
+    /// Litres the game shows for one of its fluid units: a compartment of 591 voxels has a
+    /// capacity of 923.4 and reads 9234.375 L in the world (15.625 L per voxel).
+    pub const LITRES_PER_UNIT: f32 = 10.0;
+    /// Mass of one fluid unit in a tank or pipe (measured in game, not traced in the code).
+    pub const MASS_PER_UNIT: f32 = 0.1;
+    /// Mass of one fluid unit in a compartment (measured in game, not traced in the code).
+    pub const COMPARTMENT_MASS_PER_UNIT: f32 = 0.2;
 
     /// Fluid ids, in the order of a fluid volume's 13 amounts.
     pub const FLUID_NAMES: [&str; 13] = [
@@ -855,18 +860,18 @@ pub unsafe fn read_stats(
                     let (compartment, capacity) = if ty == water::TYPE_SPAWNER {
                         let map = face_maps.entry(bi).or_insert_with(|| compartment::FaceMap::build(body));
                         let start = comp.voxel(comp.def.sample);
-                        match compartment::fill(map, start, 0, MAX_ROOM_VOXELS) {
-                            compartment::Fill::Sealed { litres, cells } => {
+                        match compartment::fill(map, start, false, MAX_ROOM_VOXELS) {
+                            compartment::Fill::Sealed { units, cells } => {
                                 let first = cells.iter().min().copied().unwrap_or(start);
                                 #[allow(clippy::cast_possible_truncation)]
-                                (Some(Room::Sealed { body: bi, first }), litres as f32)
+                                (Some(Room::Sealed { body: bi, first }), units as f32)
                             },
                             compartment::Fill::Open { .. } => (Some(Room::Open), 0.0),
                             compartment::Fill::TooBig => (Some(Room::TooBig), 0.0),
                             compartment::Fill::Solid | compartment::Fill::Outside => (Some(Room::None), 0.0),
                         }
                     } else {
-                        (None, voxels_f * water::LITRES_PER_VOXEL)
+                        (None, voxels_f * water::UNITS_PER_VOXEL)
                     };
                     ResourcePart {
                         name: part_name(comp),

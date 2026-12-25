@@ -14,6 +14,7 @@ pub mod crt;
 pub mod editor;
 pub mod file_list;
 pub mod map;
+pub mod joint;
 pub mod menu;
 pub mod microcontroller;
 pub mod mm_string;
