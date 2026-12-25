@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+- Disable Placement Support Check and Disable Merge Check are now hooks that share the game's function with other mods, instead of overwriting its start.
+
+### Fixed
+- Disable Placement Support Check doing nothing as a swml mod alongside Editor QOLs (Smart Piping), and turning it off then likely crashing the game.
+
 ## [0.4.4]
 
 ### Added
