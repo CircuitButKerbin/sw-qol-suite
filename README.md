@@ -34,8 +34,8 @@ Stablity during injecting/ejection has been improved, but may still be unstable.
 
 ## Download
 For releases, see [Releases](../../releases).<br/>
-For dev builds: sign in to GitHub, go [here](https://github.com/CircuitButKerbin/sw-qol-suite/actions/workflows/autobuild.yml?query=branch%3Amain+is%3Asuccess), click the latest one, scroll down to "Artifacts" and download it.<br/>
-Or download the latest at https://nightly.link/CircuitButKerbin/sw-qol-suite/workflows/autobuild/main<br/>
+For dev builds: sign in to GitHub, go [here](https://github.com/CircuitButKerbin/sw-qol-suite/actions/workflows/autobuild.yml?query=branch%3Anightly+is%3Asuccess), click the latest one, scroll down to "Artifacts" and download it.<br/>
+Or download the latest at https://nightly.link/CircuitButKerbin/sw-qol-suite/workflows/autobuild/nightly<br/>
 Unzip and run swqols-inject.exe to run.
 
 To check that a download was built by this repository's GitHub workflow, run `gh attestation verify <file> -R CircuitButKerbin/sw-qol-suite` on the zip, DLL file, or the injector (requires the [GitHub CLI](https://cli.github.com)).
