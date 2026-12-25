@@ -171,6 +171,58 @@ dependencies, check `llvm-objdump -p swqols.dll | grep 'DLL Name'` shows no `ver
 `#[link(name = "synchronization")]` note in `src/lib.rs`): a DLL that fails to load injects with
 no visible effect and no error.
 
+## Branches, versions and releases
+
+`CONTRIBUTING` describes the scheme for the remote repository (in force since 2026-12-15); this
+is how to work by it. If the two disagree, `CONTRIBUTING` is right: say so and fix this section.
+
+`nightly` supersedes `main` (2026-12-25): where `CONTRIBUTING` says `origin/main`, read
+`origin/nightly`. `main` stays where it was and takes no new work.
+
+| Branch | Holds |
+|---|---|
+| `nightly` | The rolling nightly (beta/experimental). Its version is `X.Y.0-nightly`: a nightly has no patch version. Every commit pushed to it compiles. |
+| `vX.Y.x` | A released version, branched off `nightly`. Takes only bug fixes, cherry-picked over, until the next version is released. |
+| `feat/<name>` | One feature in progress. |
+| `fix/<name>` | One bug fix in progress. |
+
+**Working on something**
+
+- Never work directly on `nightly`, `development` or a `vX.Y.x` branch. Before the first edit,
+  create `feat/<short-kebab-name>` or `fix/<short-kebab-name>` (`feat/session-recording`).
+- One feature or fix per branch. When something unrelated turns up on the way (a bug elsewhere, a
+  second feature), it gets its own branch from the base, not a commit on the current one. If it
+  can't be separated because the work depends on it, say so before mixing them.
+- Branch from `nightly`, not from another `feat/*` branch, unless the work needs that branch's code.
+  Then stack it on that branch and name the dependency when reporting the work.
+- `feat/*` and `fix/*` branches are pushed to the `forgejo` remote only, never to GitHub (`origin`).
+- They are **squash-merged**: one commit per feature or fix, with a message that describes the
+  whole of it. After a branch is squashed, move the ones stacked on it:
+  `git rebase --onto nightly <old parent tip> <branch>`.
+- `development` and other testing branches are for trying things together. They stay separate:
+  nothing is merged from them, and work found there is split into `feat/*` and `fix/*` branches.
+  `development` is never pushed to GitHub (the pre-push hook refuses it).
+- With `private/` present, a branch only compiles if it has the public code `private/` uses (now
+  `src/keybinds.rs`). Check other branches in a worktree, which has no `private/`.
+- If uncommitted changes that belong to something else are in the tree, don't carry them onto the
+  new branch: ask, or use a separate worktree.
+- Check that a branch compiles before it is merged to the nightly. Merging and pushing are the
+  user's call.
+
+**Fixing a released version**: make the fix on `fix/*`, squash-merge it to `nightly`,
+then `git cherry-pick -x` that commit onto the `vX.Y.x` branch. Never merge the nightly into a release branch.
+
+**Releasing** (only when asked), for example `0.4.0` from a `nightly` at `0.4.0-nightly`:
+
+1. Branch `v0.4.x` off `nightly`.
+2. On `v0.4.x`, commit the version bump to `0.4.0`. The tag `v0.4.0` points at this commit, never
+   at one on `nightly`.
+3. On `nightly`, commit the bump to `0.5.0-nightly`.
+
+A later `0.4.1` is a bump commit and tag on the same `v0.4.x` branch. `Cargo.toml` has the version
+without the `v`, and with the `+XG-JEB` build part. Building, signing and publishing are in
+`RELEASE.md`.
+
 ## Tasks (Vikunja)
 
 Planned and in-progress work is tracked in the `SWQ` project on the maintainer's Vikunja
