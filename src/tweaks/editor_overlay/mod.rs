@@ -8,7 +8,9 @@
 //!   the voxels it will occupy and where each of its ports reaches,
 //! - [`invisible_blocks`]: components whose `r` matrix collapses them onto a line or a point, so
 //!   the game draws nothing for them,
-//! - [`compartment`]: the compartment the camera is in, and the holes that keep it from sealing.
+//! - [`compartment`]: the compartment the camera is in, and the holes that keep it from sealing,
+//! - [`drag_glitch`]: bodies whose outer skin the game only partly finds (no drag, buoyancy or
+//!   working compartments on the rest).
 //!
 //! This module is what they share: the tweak that owns them ([`EditorOverlayTweak`]), which
 //! tracks the editor, snapshots the vehicle once for all of them and draws them through one
@@ -30,6 +32,7 @@
 
 pub mod compartment;
 pub mod coupling_network;
+pub mod drag_glitch;
 pub mod invisible_blocks;
 pub mod pipe_network;
 pub mod placement_helper;
@@ -251,12 +254,12 @@ pub(crate) unsafe fn editor_camera(editor: usize, size: [f32; 2]) -> Camera {
 
 /// Index into `EditorOverlayTweak::layers` of each layer, in the order they're drawn (later
 /// ones on top). The list itself is in the order the UI shows them.
-const DRAW_ORDER: [usize; 5] = [4, 0, 1, 3, 2];
+const DRAW_ORDER: [usize; 6] = [4, 0, 1, 3, 5, 2];
 
 pub struct EditorOverlayTweak {
     camera_detour: crate::mem::Hook<CameraUpdateFn>,
 
-    layers: [Box<dyn Layer>; 5],
+    layers: [Box<dyn Layer>; 6],
     /// The editor `bodies` was read from; 0 for none.
     editor: usize,
     bodies: Vec<BodySnap>,
@@ -361,6 +364,7 @@ impl Tweak for EditorOverlayTweak {
                 Box::<placement_helper::PlacementHelper>::default(),
                 Box::<invisible_blocks::InvisibleBlocks>::default(),
                 Box::<compartment::CompartmentView>::default(),
+                Box::<drag_glitch::DragGlitchView>::default(),
             ],
             editor: 0,
             bodies: Vec::new(),

@@ -26,6 +26,7 @@ pub mod properties;
 pub mod respawn;
 pub mod ring;
 pub mod room_lookup;
+pub mod skin_start;
 pub mod rtti;
 pub mod scene_object;
 pub mod server_list;
