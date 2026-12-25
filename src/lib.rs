@@ -212,12 +212,14 @@ struct Preferences {
     placement_transform_in_tabs: bool,
     /// Load the game's Chinese/Japanese/Korean font as well (see `fonts.rs`).
     cjk_font: bool,
+    /// Show percentage sliders (component properties) as the fraction they store: 1.00, not 100%.
+    percent_as_decimal: bool,
 }
 
 impl Preferences {
     const CONFIG_ID: &'static str = "preferences";
 
-    const DEFAULT: Self = Self { placement_transform_in_tabs: false, cjk_font: false };
+    const DEFAULT: Self = Self { placement_transform_in_tabs: false, cjk_font: false, percent_as_decimal: false };
 
     fn load(&mut self, table: &toml::value::Table) {
         if let Some(v) = table.get("placement_transform_in_tabs").and_then(toml::Value::as_bool) {
@@ -226,12 +228,16 @@ impl Preferences {
         if let Some(v) = table.get("cjk_font").and_then(toml::Value::as_bool) {
             self.cjk_font = v;
         }
+        if let Some(v) = table.get("percent_as_decimal").and_then(toml::Value::as_bool) {
+            self.percent_as_decimal = v;
+        }
     }
 
     fn save(self) -> toml::value::Table {
         let mut table = toml::value::Table::new();
         table.insert("placement_transform_in_tabs".to_owned(), toml::Value::Boolean(self.placement_transform_in_tabs));
         table.insert("cjk_font".to_owned(), toml::Value::Boolean(self.cjk_font));
+        table.insert("percent_as_decimal".to_owned(), toml::Value::Boolean(self.percent_as_decimal));
         table
     }
 
@@ -245,6 +251,14 @@ impl Preferences {
         }
 
         ui.checkbox(tr("Load Chinese/Japanese/Korean Font"), &mut self.cjk_font);
+
+        ui.checkbox(tr("Show Percentages as Decimals"), &mut self.percent_as_decimal);
+        if ui.is_item_hovered() {
+            ui.tooltip_text(tr(
+                "Component property sliders that show a percentage (100%) show the\n\
+                 value the game stores instead (1.00).",
+            ));
+        }
 
         ui.separator();
         if ui.button(tr("Reset Preferences")) {
@@ -730,6 +744,7 @@ impl ImguiRenderLoop for MainHud {
         }
         keybinds::update(ui);
         if TOGGLE_MENU.pressed(ui) {
+        tweaks::PERCENT_AS_DECIMAL.store(self.preferences.percent_as_decimal, std::sync::atomic::Ordering::Release);
             self.show = !self.show;
         }
 
