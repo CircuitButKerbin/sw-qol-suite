@@ -16,8 +16,13 @@
 //! so that loop is detoured: it still calls every apply, but for fields we set ("pins") it
 //! puts our value back, until the game's own widget is moved (its apply output changes).
 //! See `private/docs/component-properties.typ` (not public).
+//!
+//! Copy and Paste: Copy keeps every field of the selected component's widgets; Paste writes them
+//! into another component of the same class, widget by widget (same position in the panel, same
+//! widget class), through the same pins as an edit in the window.
 
-use crate::i18n::{tr, tr1, trf};
+use crate::i18n::{mark, tr, tr1, trf};
+use crate::keybinds::{self, Chord, Keybind};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -27,7 +32,7 @@ use crate::internals::aob;
 
 use super::editor_overlay::current_editor;
 use super::{Defaults, Tweak, TweakConfig, OVERLAY_WANTS_INPUT, EditSection};
-use crate::internals::properties::{classify, fields, flag_mask, off, value_addr, Kind};
+use crate::internals::properties::{classify, fields, flag_mask, off, value_addr, Field, Kind};
 use crate::internals::ring::Ring;
 use crate::internals::rtti::{self, demangle, rtti_name};
 use crate::internals::vehicle::{self, radar, rocket};
@@ -39,6 +44,11 @@ const UNLIMITED_DEFAULTS: Defaults<bool> = Defaults::new(true, false);
 
 static SHOW: AtomicBool = AtomicBool::new(SHOW_DEFAULTS.default);
 static UNLIMITED: AtomicBool = AtomicBool::new(UNLIMITED_DEFAULTS.default);
+
+const KEY_GROUP: &str = mark("Component Properties");
+/// Unbound by default: the workbench has Ctrl+C/Ctrl+V of its own.
+static COPY_KEY: Keybind = Keybind::press("component_properties_copy", KEY_GROUP, mark("Copy Properties"), Chord::NONE);
+static PASTE_KEY: Keybind = Keybind::press("component_properties_paste", KEY_GROUP, mark("Paste Properties"), Chord::NONE);
 
 /// Value outside the game's range/list, but one we know about.
 const WARN_YELLOW: [f32; 4] = [1.0, 0.85, 0.2, 1.0];
@@ -87,6 +97,31 @@ struct State {
     shown_comp: usize,
     /// the slider being typed into, if any
     entry: Option<Entry>,
+    /// what Copy took
+    clipboard: Option<Copied>,
+    /// the outcome of the last Copy/Paste, and the component it was for
+    status: Option<(usize, String)>,
+}
+
+/// A component's settings, as Copy took them.
+#[derive(Clone)]
+struct Copied {
+    /// class of the component (only pasted into the same class)
+    class: String,
+    /// what the window called it
+    title: String,
+    elements: Vec<CopiedElement>,
+}
+
+/// One widget's fields.
+#[derive(Clone)]
+struct CopiedElement {
+    /// position in the panel
+    index: usize,
+    /// widget class, to check the panel at `index` still has the same widget
+    class: String,
+    /// `(size, mask, bits)` of each of `fields(..)`, in order
+    values: Vec<(usize, u128, u128)>,
 }
 
 /// A slider turned into a text field (Ctrl+click or double-click). `ImGui` has this built in,
@@ -333,6 +368,8 @@ impl Tweak for ComponentPropertiesTweak {
             Err(e) => hudhook::tracing::warn!("component properties: {e}; number texts won't be resynced"),
         }
 
+        keybinds::register(&[&COPY_KEY, &PASTE_KEY]);
+
         Ok(Self { panel_detour })
     }
 
@@ -355,6 +392,7 @@ impl Tweak for ComponentPropertiesTweak {
             st.pins.clear();
             st.seen.clear();
             st.entry = None;
+            st.status = None;
         });
         Ok(())
     }
@@ -395,6 +433,9 @@ impl ComponentPropertiesTweak {
             .build(|| {
                 if elements.is_empty() {
                     ui.text_disabled(tr("No properties."));
+                } else {
+                    Self::copy_paste(ui, selected, &comp_class, &title, &elements);
+                    ui.separator();
                 }
                 for (i, &el) in elements.iter().enumerate() {
                     let _id = ui.push_id_usize(i);
@@ -412,6 +453,123 @@ impl ComponentPropertiesTweak {
                     || ui.is_any_item_active();
             });
         wants_input
+    }
+
+    /// Takes the fields of every widget in `elements` (the selected component's panel).
+    unsafe fn copy(comp_class: &str, title: &str, elements: &[usize]) -> Copied {
+        let mut copied = vec![];
+        for (index, &el) in elements.iter().enumerate() {
+            let Some((class, kind)) = class_of(el) else { continue };
+            let values: Vec<_> = fields(el, kind).iter().map(|f| (f.size, f.mask, read_bits(f.ptr, f.size) & f.mask)).collect();
+            if !values.is_empty() {
+                copied.push(CopiedElement { index, class, values });
+            }
+        }
+        Copied { class: comp_class.to_owned(), title: title.to_owned(), elements: copied }
+    }
+
+    /// Writes `copied` into the widgets of `elements` (a panel of the same component class).
+    /// Returns how many widgets took their values and how many were skipped (not in this panel,
+    /// or a different widget there).
+    unsafe fn paste(copied: &Copied, elements: &[usize]) -> (usize, usize) {
+        let unlimited = UNLIMITED.load(Ordering::Acquire);
+        let (mut applied, mut skipped) = (0, 0);
+        for ce in &copied.elements {
+            let Some(&el) = elements.get(ce.index) else {
+                skipped += 1;
+                continue;
+            };
+            let Some((class, kind)) = class_of(el).filter(|(class, _)| *class == ce.class) else {
+                skipped += 1;
+                continue;
+            };
+            let fields = fields(el, kind);
+            let same = fields.len() == ce.values.len()
+                && fields.iter().zip(&ce.values).all(|(f, &(size, mask, _))| f.size == size && f.mask == mask);
+            if !same {
+                hudhook::tracing::debug!("component properties: paste skips {class} at {}", ce.index);
+                skipped += 1;
+                continue;
+            }
+            for (i, (f, &(_, _, bits))) in fields.iter().zip(&ce.values).enumerate() {
+                let bits = if unlimited { bits } else { Self::clamp_to_widget(el, kind, i, f, bits) };
+                set_value(el, f.ptr, f.size, f.mask, bits);
+                if f.record {
+                    sync_record_text(f.ptr);
+                }
+            }
+            applied += 1;
+        }
+        (applied, skipped)
+    }
+
+    /// A pasted float kept within the range its slider allows, like the window's own sliders
+    /// do while Allow Illegal XML Properties is off. Other fields are left as they are.
+    unsafe fn clamp_to_widget(el: usize, kind: Kind, field: usize, f: &Field, bits: u128) -> u128 {
+        let range = match (kind, field) {
+            (Kind::Slider { .. }, 0) => [rd(el + off::SLIDER_MIN), rd(el + off::SLIDER_MAX), 0.0, rd(el + off::SLIDER_SCALE)],
+            (Kind::Hue, 0) => [rd(el + off::HUE_MIN), rd(el + off::HUE_MAX), 0.0, rd(el + off::HUE_SCALE)],
+            (Kind::Radar, 0) => Self::widget_range(rd(el + off::RADAR_X_SLIDER)),
+            (Kind::Radar, 1) => Self::widget_range(rd(el + off::RADAR_Y_SLIDER)),
+            _ => return bits,
+        };
+        let [min, max, _, scale]: [f32; 4] = range;
+        let scale = if scale == 0.0 || !scale.is_finite() { 1.0 } else { scale };
+        #[allow(clippy::cast_possible_truncation)] // a 4 byte field
+        let value = f32::from_bits(bits as u32);
+        if f.size != 4 || value.is_nan() || !(min.is_finite() && max.is_finite()) {
+            return bits;
+        }
+        let shown = (value / scale).clamp(min.min(max), max.max(min));
+        u128::from((shown * scale).to_bits())
+    }
+
+    /// The Copy and Paste buttons (and their keys), and what the last of them did.
+    unsafe fn copy_paste(ui: &Ui, selected: usize, comp_class: &str, title: &str, elements: &[usize]) {
+        let clipboard = with_state(|st| st.clipboard.clone());
+        let matching = clipboard.as_ref().filter(|c| c.class == comp_class);
+
+        let copy = ui.small_button(tr("Copy")) || COPY_KEY.pressed(ui);
+        if ui.is_item_hovered() {
+            ui.tooltip_text(tr1("({})", COPY_KEY.display()));
+        }
+        ui.same_line();
+        let mut paste = PASTE_KEY.pressed(ui);
+        ui.disabled(matching.is_none(), || paste |= ui.small_button(tr("Paste")));
+        if ui.is_item_hovered_with_flags(hudhook::imgui::ItemHoveredFlags::ALLOW_WHEN_DISABLED) {
+            let tip = match (&clipboard, matching) {
+                (None, _) => tr("Nothing copied yet.").to_owned(),
+                (Some(c), None) => tr1("Copied from {}: only pastes into a component of the same type.", &c.title),
+                (Some(c), Some(_)) => tr1("Paste the settings copied from {}.", &c.title),
+            };
+            ui.tooltip_text(format!("{tip} ({})", PASTE_KEY.display()));
+        }
+
+        let mut status = None;
+        if copy {
+            let copied = Self::copy(comp_class, title, elements);
+            status = Some(tr1("Copied {} settings.", copied.elements.len()));
+            with_state(|st| st.clipboard = Some(copied));
+        } else if paste {
+            status = Some(match (&clipboard, matching) {
+                (None, _) => tr("Nothing copied yet.").to_owned(),
+                (Some(c), None) => tr1("Copied from {}: only pastes into a component of the same type.", &c.title),
+                (Some(_), Some(c)) => match Self::paste(c, elements) {
+                    (applied, 0) => tr1("Pasted {} settings.", applied),
+                    (applied, skipped) => trf("Pasted {} settings; {} didn't match this component.", &[&applied, &skipped]),
+                },
+            });
+        }
+        let shown = with_state(|st| {
+            if let Some(status) = status {
+                st.status = Some((selected, status));
+            }
+            st.status.as_ref().filter(|(comp, _)| *comp == selected).map(|(_, text)| text.clone())
+        });
+        if let Some(text) = shown {
+            ui.same_line();
+            ui.text_disabled(text);
+        }
     }
 
     /// Dimmed, collapsed section with the component's and each widget's internals.

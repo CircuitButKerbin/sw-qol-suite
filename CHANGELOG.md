@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - The suite can be loaded by the [swml](https://github.com/kiVts/swml) mod loader: add `swQolSuite-<version>-swml.zip` with swml's "Add mods". Its hooks share swml's hook chain with other swml mods, and it can't be ejected while swml runs it. Experimental.
 - Keybinds window (General tab): every key the suite listens for can be changed or unbound. Saved under `[keybinds]` with Save Config.
 - Preference "Show Percentages as Decimals": component property sliders that show a percentage (`100%`) can show the fraction the game stores (`1.00`) instead.
+- Copy and Paste in the component properties window: copies a component's settings and pastes them into another component of the same type. Unbound keys for both can be set in Keybinds.
 
 ### Changed
 - Disable Placement Support Check and Disable Merge Check are now hooks that share the game's function with other mods, instead of overwriting its start.
