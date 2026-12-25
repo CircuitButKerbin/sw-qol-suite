@@ -13,11 +13,33 @@ split by what it knows:
 | `src/log.rs` | The log files in the game's folder: `swQolSuite.log` (start-up steps, load failures, hudhook's `tracing` errors, for when there is no overlay to show them) and, when the user creates it, `swqol-opengl-debug.txt`. Nothing game-specific. |
 | `src/gl_diag.rs` | The overlay's OpenGL diagnostics: whether its shaders compile, the state the game leaves at swap time. Only with `swqol-opengl-debug.txt`. Nothing game-specific. |
 | `src/swml.rs` | Running as a mod of the swml loader: its API table, `swml_mod_init`, its hook chain. Nothing game-specific. |
+| `src/keybinds.rs` | Keys the user can rebind: `Keybind`, the Keybinds window, the `[keybinds]` config table. Nothing game-specific. |
 | `src/overlay.rs` | Drawing over the 3D view: `Camera` (projection), `Painter`, colours. Knows nothing about the editor or where the camera comes from. |
 
 Overlays drawn over the vehicle editor are `Layer`s in `src/tweaks/editor_overlay/`, one module
 each, owned by `EditorOverlayTweak` (which snapshots the vehicle once for all of them). An
 overlay elsewhere (e.g. in the world) builds its own `overlay::Camera` and `Painter`.
+
+## Keys
+
+A tweak never names a key it listens for. It declares a `static` `Keybind` (`src/keybinds.rs`)
+with the key as its default, registers it at the end of `Tweak::new`, and asks the bind:
+
+```rust
+static COPY: Keybind = Keybind::press("sign_paint_copy", mark("Sign Paint"), mark("Copy"), Chord::key(Key::C).ctrl());
+// in new(), once nothing can fail any more:  keybinds::register(&[&COPY]);
+// in render/constant_render:                 if COPY.pressed(ui) { .. }
+```
+
+- `Keybind::press` is for a key that does something when it goes down (`pressed(ui)`, or
+  `repeated(ui)` to follow key repeat). `Keybind::hold` is for a modifier of a click or of
+  another key (`held()`); it can be Ctrl/Shift/Alt alone, and `held()` can be asked from a hook
+  on any thread.
+- The `id` is the bind's key in the config's `[keybinds]` table: unique, and never renamed.
+- Text that mentions the key shows the current one: `tr1("Copy ({}).", COPY.display())`.
+- Not binds: keys of a widget that has the mouse or the focus (Enter/Escape in a dialog, arrow
+  keys over a preview, Ctrl/Shift+click on a widget), and the game's own keys.
+- A private tweak's binds live in `private/` like the rest of it.
 
 ## Private tweaks
 

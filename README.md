@@ -51,10 +51,13 @@ These windows should appear ingame:
 
 You can press the grave/backtick/tilde key [`` `~ ``] to toggle the visibility of the menus.
 
+Every key mentioned here is a default: the Keybinds button in the General tab opens a window where each can be changed or unbound (click the key, then press the new one). They are saved with Save Config.
+
 ### Full Menus
 
 The main window can open the following windows:
 - Preferences: holds any preference settings for the UI.
+- Keybinds: lists the keys the tool listens for, and lets you change them.
 - Credits: displays contributors and the libraries the tool depends on.
 - Component Properties: displays when a block is selected and a tweak is enabled. Used to xml properties.
 - Sign Paint: used for advanced editing of paint blocks.

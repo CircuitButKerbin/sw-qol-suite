@@ -9,6 +9,7 @@ pub mod gl_diag;
 pub mod i18n;
 pub mod internals;
 pub mod log;
+pub mod keybinds;
 pub mod mem;
 pub mod overlay;
 #[cfg(swqols_private)]
@@ -32,7 +33,8 @@ use hudhook::imgui::TreeNodeFlags;
 use hudhook::tracing::{error, trace};
 use hudhook::{hooks, imgui, windows, Hudhook, ImguiRenderLoop, MessageFilter, RenderContext};
 use i18n::{mark, tr, tr1};
-use imgui::{Condition, Io, Key, StyleColor, StyleVar, Ui};
+use imgui::{Condition, Io, StyleColor, StyleVar, Ui};
+use keybinds::{Chord, Keybind};
 use itertools::Itertools;
 use memory_rs::internal::memory_region::MemoryRegion;
 use memory_rs::internal::process_info::ProcessInfo;
@@ -71,6 +73,10 @@ use windows::Win32::Foundation::{BOOL, HINSTANCE, HMODULE, TRUE};
 use windows::Win32::System::LibraryLoader::{
     GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
+
+/// Shows and hides the suite's windows.
+static TOGGLE_MENU: Keybind =
+    Keybind::press("toggle_menu", mark("General"), mark("Show/Hide Menu"), Chord::key(imgui::Key::GraveAccent));
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 
 #[allow(clippy::missing_safety_doc)]
@@ -249,12 +255,15 @@ impl Preferences {
     }
 }
 
+// which windows are open: independent of each other
+#[allow(clippy::struct_excessive_bools)]
 struct MainHud {
     version_string: String,
     simple_version_string: String,
     show: bool,
     show_credits: bool,
     show_preferences: bool,
+    show_keybinds: bool,
     preferences: Preferences,
     /// Code of the UI language (`swqol/lang-<code>.csv`); empty for English. Saved with the
     /// preferences.
@@ -275,12 +284,15 @@ impl MainHud {
             show: true,
             show_credits: false,
             show_preferences: false,
+            show_keybinds: false,
             preferences: Preferences::DEFAULT,
             language: String::new(),
             languages: vec![],
             tweaks: vec![],
             errors: HashMap::new(),
         };
+
+        keybinds::register(&[&TOGGLE_MENU]);
 
         // every detour the tweaks and the config switch on goes in together
         let batch = mem::batch();
@@ -357,6 +369,12 @@ impl MainHud {
             }
         }
 
+        // a key that can't be used doesn't stop the rest of the config from loading
+        let binds = match figment.find_value(keybinds::CONFIG_ID) {
+            Ok(value) => keybinds::load(&value.deserialize()?),
+            Err(_) => Ok(()),
+        };
+
         for (tw, id) in &mut self.tweaks {
             let config = figment.find_value(id).ok();
             if let Some(config) = config {
@@ -365,7 +383,7 @@ impl MainHud {
             }
         }
 
-        Ok(())
+        binds
     }
 
     fn save_config(&mut self) -> anyhow::Result<()> {
@@ -383,6 +401,7 @@ impl MainHud {
         let mut preferences = self.preferences.save();
         preferences.insert("language".to_owned(), toml::Value::String(self.language.clone()));
         map.insert(Preferences::CONFIG_ID, preferences);
+        map.insert(keybinds::CONFIG_ID, keybinds::save());
 
         for (tw, id) in &mut self.tweaks {
             let saved = tw.save_config()?;
@@ -709,7 +728,8 @@ impl ImguiRenderLoop for MainHud {
         if frame <= 3 || frame == 300 {
             gl_diag::log_frame_state(frame, ui.io().display_size);
         }
-        if ui.is_key_pressed_no_repeat(Key::GraveAccent) {
+        keybinds::update(ui);
+        if TOGGLE_MENU.pressed(ui) {
             self.show = !self.show;
         }
 
@@ -729,10 +749,11 @@ impl ImguiRenderLoop for MainHud {
                     StyleColor::Text,
                     [0.8, 0.8, 0.8, if self.show { 0.9 } else { 0.4 }],
                 );
+                let key = TOGGLE_MENU.chord();
                 if self.show {
-                    ui.text(format!("{} [~]", self.version_string));
+                    ui.text(format!("{} [{key}]", self.version_string));
                 } else {
-                    ui.text("  [~]");
+                    ui.text(format!("  [{key}]"));
                 }
                 text_color.end();
             });
@@ -777,7 +798,7 @@ impl ImguiRenderLoop for MainHud {
                         ui.set_clipboard_text(&self.version_string);
                     }
                 }
-                ui.text(tr("[~] Visibility"));
+                ui.text(tr1("[{}] Visibility", TOGGLE_MENU.display()));
                 if swml::loaded() {
                     ui.text_disabled(tr("Loaded by SWML"));
                     if ui.is_item_hovered() {
@@ -850,6 +871,13 @@ impl ImguiRenderLoop for MainHud {
                         if ui.is_item_hovered() {
                             ui.tooltip_text(tr("Options for how swQolSuite itself behaves."));
                         }
+                        ui.same_line();
+                        if ui.button(tr("Keybinds")) {
+                            self.show_keybinds = !self.show_keybinds;
+                        }
+                        if ui.is_item_hovered() {
+                            ui.tooltip_text(tr("Change the keys swQolSuite listens for."));
+                        }
                         self.render_general(ui);
                         self.render_tab_placement_transform(ui);
                     }
@@ -877,6 +905,10 @@ impl ImguiRenderLoop for MainHud {
                 .build(|| prefs.render(ui));
         }
 
+        if self.show_keybinds {
+            keybinds::window(ui, &mut self.show_keybinds);
+        }
+
         if !self.errors.is_empty() {
             ui.window("Errors")
                 .no_nav()
@@ -896,7 +928,7 @@ impl ImguiRenderLoop for MainHud {
     }
 
     fn message_filter(&self, io: &Io) -> MessageFilter {
-        if tweaks::MODAL_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire) {
+        if tweaks::MODAL_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire) || keybinds::capturing() {
             return MessageFilter::InputKeyboard | MessageFilter::InputMouse;
         }
         let overlay = tweaks::OVERLAY_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire)

@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Added
 - The suite can be loaded by the [swml](https://github.com/kiVts/swml) mod loader: add `swQolSuite-<version>-swml.zip` with swml's "Add mods". Its hooks share swml's hook chain with other swml mods, and it can't be ejected while swml runs it. Experimental.
+- Keybinds window (General tab): every key the suite listens for can be changed or unbound. Saved under `[keybinds]` with Save Config.
 
 ### Changed
 - Disable Placement Support Check and Disable Merge Check are now hooks that share the game's function with other mods, instead of overwriting its start.
+- The suite's keys no longer fire while typing into one of its text fields, and left and right Ctrl/Shift/Alt are treated the same.
 
 ### Fixed
 - Disable Placement Support Check doing nothing as a swml mod alongside Editor QOLs (Smart Piping), and turning it off then likely crashing the game.
