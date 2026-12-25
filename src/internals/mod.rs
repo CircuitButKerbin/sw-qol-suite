@@ -8,6 +8,7 @@
 pub mod ambient_field;
 pub mod aob;
 pub mod bounding_sphere;
+pub mod compartment;
 pub mod crash_report;
 pub mod crt;
 pub mod editor;

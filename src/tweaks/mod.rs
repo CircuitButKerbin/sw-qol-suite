@@ -43,6 +43,7 @@ pub mod mirror_fix;
 pub mod transform_edit;
 pub mod vanilla_bugfixes;
 pub mod vehicle_file;
+pub mod vehicle_properties;
 
 /// Milliseconds since the system started (`GetTickCount64`): a cheap clock for "did this hook
 /// run recently".
@@ -62,6 +63,9 @@ pub static SIGN_PAINT_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::at
 /// Preference: show the game's percentage sliders (grip `100%`) as the decimal they store
 /// (`1.00`). Set by `lib.rs` every frame from the preferences.
 pub static PERCENT_AS_DECIMAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// [`OVERLAY_WANTS_INPUT`] for the vehicle properties window.
+pub static VEHICLE_PROPERTIES_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Set while a swQolSuite modal (e.g. a disclaimer) is open: all input goes to it, not the game.
 pub static MODAL_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

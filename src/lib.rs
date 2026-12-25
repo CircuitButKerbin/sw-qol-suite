@@ -57,6 +57,7 @@ use tweaks::optimizations::{
 };
 use tweaks::profiler::ProfilerTweak;
 use tweaks::vehicle_file::VehicleFileTweak;
+use tweaks::vehicle_properties::VehiclePropertiesTweak;
 use tweaks::transform_edit::TransformEditTweak;
 use tweaks::vanilla_bugfixes::VanillaBugfixesTweak;
 use tweaks::{separator_text, text_link, EditSection, EditorTool, Tweak, TweakConfig, TweakWrapper};
@@ -336,6 +337,7 @@ impl MainHud {
                 this.add_tweak::<VehicleFileTweak>(&process.region);
                 this.add_tweak::<InvalidPositionFixesTweak>(&process.region);
                 this.add_tweak::<VanillaBugfixesTweak>(&process.region);
+                this.add_tweak::<VehiclePropertiesTweak>(&process.region);
                 #[cfg(swqols_private)]
                 private::register(&mut this, &process.region);
 
@@ -947,7 +949,8 @@ impl ImguiRenderLoop for MainHud {
             return MessageFilter::InputKeyboard | MessageFilter::InputMouse;
         }
         let overlay = tweaks::OVERLAY_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire)
-            || tweaks::SIGN_PAINT_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire);
+            || tweaks::SIGN_PAINT_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire)
+            || tweaks::VEHICLE_PROPERTIES_WANTS_INPUT.load(std::sync::atomic::Ordering::Acquire);
         if (self.show || overlay) && (io.want_capture_keyboard || io.want_capture_mouse) {
             return MessageFilter::InputKeyboard | MessageFilter::InputMouse;
         }

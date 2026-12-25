@@ -7,7 +7,8 @@
 //! - [`placement_helper`]: the placement ghost's local axes (the rows of its rotation matrix),
 //!   the voxels it will occupy and where each of its ports reaches,
 //! - [`invisible_blocks`]: components whose `r` matrix collapses them onto a line or a point, so
-//!   the game draws nothing for them.
+//!   the game draws nothing for them,
+//! - [`compartment`]: the compartment the camera is in, and the holes that keep it from sealing.
 //!
 //! This module is what they share: the tweak that owns them ([`EditorOverlayTweak`]), which
 //! tracks the editor, snapshots the vehicle once for all of them and draws them through one
@@ -27,6 +28,7 @@
 #![allow(clippy::many_single_char_names, clippy::similar_names)]
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::too_many_lines)]
 
+pub mod compartment;
 pub mod coupling_network;
 pub mod invisible_blocks;
 pub mod pipe_network;
@@ -249,12 +251,12 @@ pub(crate) unsafe fn editor_camera(editor: usize, size: [f32; 2]) -> Camera {
 
 /// Index into `EditorOverlayTweak::layers` of each layer, in the order they're drawn (later
 /// ones on top). The list itself is in the order the UI shows them.
-const DRAW_ORDER: [usize; 4] = [0, 1, 3, 2];
+const DRAW_ORDER: [usize; 5] = [4, 0, 1, 3, 2];
 
 pub struct EditorOverlayTweak {
     camera_detour: crate::mem::Hook<CameraUpdateFn>,
 
-    layers: [Box<dyn Layer>; 4],
+    layers: [Box<dyn Layer>; 5],
     /// The editor `bodies` was read from; 0 for none.
     editor: usize,
     bodies: Vec<BodySnap>,
@@ -348,6 +350,7 @@ impl Tweak for EditorOverlayTweak {
 
         // clears EDITOR when the editor is freed; shared with transform_edit
         super::editor_destructor::acquire(builder.region)?;
+        crate::keybinds::register(&[&compartment::TOGGLE_KEY]);
 
         Ok(Self {
             camera_detour,
@@ -357,6 +360,7 @@ impl Tweak for EditorOverlayTweak {
                 Box::<coupling_network::CouplingNetwork>::default(),
                 Box::<placement_helper::PlacementHelper>::default(),
                 Box::<invisible_blocks::InvisibleBlocks>::default(),
+                Box::<compartment::CompartmentView>::default(),
             ],
             editor: 0,
             bodies: Vec::new(),
@@ -428,6 +432,7 @@ impl Tweak for EditorOverlayTweak {
 
     fn constant_render(&mut self, ui: &Ui) -> anyhow::Result<()> {
         let frame = FRAME.fetch_add(1, Ordering::AcqRel) + 1;
+        compartment::poll_key(ui);
 
         let Some(editor) = current_editor() else {
             if self.editor != 0 {
