@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.4.4]
+
 ### Added
 - `swQolSuite.log` to log information if the mod rendering is broken. (OpenGL debugging is enabled by creating an `swqol-opengl-debug.txt` in the game root.)
 
