@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+- The suite can be loaded by the [swml](https://github.com/kiVts/swml) mod loader: add `swQolSuite-<version>-swml.zip` with swml's "Add mods". Its hooks share swml's hook chain with other swml mods, and it can't be ejected while swml runs it. Experimental.
+
 ### Changed
 - Disable Placement Support Check and Disable Merge Check are now hooks that share the game's function with other mods, instead of overwriting its start.
 

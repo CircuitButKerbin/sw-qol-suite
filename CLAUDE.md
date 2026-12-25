@@ -12,6 +12,7 @@ split by what it knows:
 | `src/unload.rs` | What an eject has to wait for before the DLL can be freed. |
 | `src/log.rs` | The log files in the game's folder: `swQolSuite.log` (start-up steps, load failures, hudhook's `tracing` errors, for when there is no overlay to show them) and, when the user creates it, `swqol-opengl-debug.txt`. Nothing game-specific. |
 | `src/gl_diag.rs` | The overlay's OpenGL diagnostics: whether its shaders compile, the state the game leaves at swap time. Only with `swqol-opengl-debug.txt`. Nothing game-specific. |
+| `src/swml.rs` | Running as a mod of the swml loader: its API table, `swml_mod_init`, its hook chain. Nothing game-specific. |
 | `src/overlay.rs` | Drawing over the 3D view: `Camera` (projection), `Painter`, colours. Knows nothing about the editor or where the camera comes from. |
 
 Overlays drawn over the vehicle editor are `Layer`s in `src/tweaks/editor_overlay/`, one module
@@ -97,6 +98,26 @@ game's other threads while a detour is put in or taken out (`src/suspend.rs`), a
 under one stop: use it around anything that toggles many detours at once. Check a change to
 `mem.rs` both ways (`clippy` with and without the feature). A build with it sets the
 `sw-qol.suspend-on-patch` crash note to `true`.
+
+## swml
+
+The suite can also run as a mod of the swml mod loader (`src/swml.rs`, `mod.ini` written by
+`build.rs`, the `-swml.zip` from CI). When swml loaded it (`swml::loaded()`):
+
+- `swml_mod_init` builds the tweaks synchronously, before swml enables other mods' hooks, and
+  `DllMain` does nothing.
+- `FnSlot::detour`/`hook` put the detour into swml's hook chain, through a stub with an on/off
+  flag; `Hook::enable`/`disable` only flip the flag. This is why a `FnSlot` that is hooked must
+  be a `static`: swml writes the chain's next link into it whenever the chain changes.
+- There is no eject: swml keeps its mods loaded, and its other mods' hooks may sit on ours.
+- Byte injections are not part of the chain: one only conflicts with a mod patching the same
+  bytes.
+
+Plain injection behaves as before. Check a change to start-up or to `mem::FnSlot` for both.
+The stub has a unit test that runs on the Windows target under Wine
+(`CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=wine cargo xwin test --target x86_64-pc-windows-msvc
+--lib -- mem::tests`). `scripts/install-swml-proton.sh` installs a build into swml's folder in
+the game's Proton prefix.
 
 ## Byte patterns (AOBs)
 
