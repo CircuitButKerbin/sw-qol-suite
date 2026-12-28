@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Copy and Paste in the component properties window: copies a component's settings and pastes them into another component of the same type. Unbound keys for both can be set in Keybinds.
 - Vehicle Properties window (Properties, beside Load/Import File in Editor Tools): dry and wet mass, size in blocks, and a Resources section listing the capacity and set fill of every tank, battery and fluid spawner. A fluid spawner's compartment is worked out the way the game builds compartments.
 - Compartment overlay (Alt+C, or its checkbox in the Overlays window): outlines the compartment the camera is in, with its capacity, and marks the holes that keep it from sealing. Doors (hatches, sliding doors and custom doors) count as closed, as the game builds them, and are outlined in orange; stretched or skewed parts lose the walls the game drops for them.
-- Drag Glitch overlay (Editor overlay settings, off by default): marks the outside faces of a body that the game won't find. The game finds a body's outer skin by spreading from one starting face, chosen from the first part's column, over faces that share an edge. When that start lands on a part cut off from the hull (often a stray block that was placed first), the rest gets no drag, lift or buoyancy, and compartments inside it don't work for most parts (a fluid spawner fills nothing). Shows where the game's search starts and how many faces it misses.
+- Drag Glitch overlay (Overlay Settings window, off by default): marks the outside faces of a body that the game won't find. The game finds a body's outer skin by spreading from one starting face, chosen from the first part's column, over faces that share an edge. When that start lands on a part cut off from the hull (often a stray block that was placed first), the rest gets no drag, lift or buoyancy, and compartments inside it don't work for most parts (a fluid spawner fills nothing). Shows where the game's search starts and how many faces it misses.
 - Recentre (Editor tab, Vehicle File tool): moves the workbench's vehicle so its parts sit around the middle of the voxel grid, which runs from -256 to 255 on each axis. A vehicle built against an edge of the grid can't be built on past it, and linear tracks touching the edge freeze the game when it spawns. The vehicle is reloaded the way Load File does it, with every voxel position moved.
 - Keep World Thread in Workbench (Multiplayer tab, experimental, off by default): a client in the workbench no longer has to run the world on its main thread between the workbench's frames, where it could fall behind the server. The world's own thread, which the game stops when you enter a workbench, keeps running; its ticks take turns with the workbench's frames and run while the frame is being shown. The tab also shows how many of the server's updates are waiting.
 - Catch-up Time per Step and World Ticks per Step (Multiplayer tab, the game's 100 ms and 10 by default): how much of a backlog of server updates the client's world may work off at a time. Higher catches up sooner after a hitch, in longer steps.
@@ -29,18 +29,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Pipe Network overlay: networks that run through the same voxels (stretched pipes passing each other), or where one turns on another's path, are drawn side by side a few pixels apart instead of on top of each other.
 
 ### Fixed
-- Keys and mouse buttons staying held in the game (the camera moving on by itself) when they were let go with the cursor over one of the suite's windows, until they were pressed again.
 - Disable Placement Support Check doing nothing as a swml mod alongside Editor QOLs (Smart Piping), and turning it off then likely crashing the game.
 - Compartment overlay and Vehicle Properties showing fluid volumes ten times too small: the game shows 15.625 L per voxel, not 1.5625.
 - Compartment overlay disagreeing with the game around hand-edited parts and custom doors: a part whose transform isn't a plain rotation (stretched, sheared) gives no walls at all in the game, and now none here either; custom door frames are traced round the way the game traces them, from their first corner, and an opening is left open, as in the game, when a wall piece already lies inside it.
 
-## [0.4.4]
+## [0.4.4] - 2026-12-28
 
 ### Added
 - `swQolSuite.log` to log information if the mod rendering is broken. (OpenGL debugging is enabled by creating an `swqol-opengl-debug.txt` in the game root.)
+- "Vanilla bugfixes" tweak patching some vanilla bugs (listed in Fixed)
 
 ### Changed
 - Updated for Stormworks v1.15.32 and v1.15.33 (Map Lag Tweak failed to load on v1.15.33).
+- Previous log is retained as "swQolSuite.log.1"
 
 ### Fixed
 - The injector crashing the game on launch on macOS (Wine).
@@ -50,9 +51,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Vanilla: server list emptying on refresh (keeps stale entries until new ones arrive).
 - Vanilla: edge-case hang in vanilla with tracks at the edge of an vehicle octree.
 - Vanilla: crashes and hangs relating to the player being in an out-of-bounds position.
+- Vanilla: oxygen and temperature flickering when in an moving compartment
+- Vanilla: crash when an missing collider (.phys) is loaded for an tile
 - Sign Paint's hook on the workbench's per-frame update passed the game's update only five of its six arguments; the sixth (the queue of events from the world) was whatever happened to be on the stack.
+- Keys and mouse buttons staying held in the game (the camera moving on by itself) when they were let go with the cursor over one of the suite's windows, until they were pressed again.
 
-## [0.4.3-rc.1]
+## [0.4.3-rc.1] - 2026-12-09
 
 ### Added
 - Experimental feature `suspend-on-patch` for improved safety when toggling tweaks.
@@ -66,7 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Crash when exiting from a world to the main menu shortly after using the vehicle editor.
 - The component properties window closing when its title bar was clicked while the suite's menu was hidden with [~].
 
-## [0.4.2] 2026-12-06
+## [0.4.2] - 2026-12-06
 
 ### Fixed
 - Typing a value into a component property slider (Ctrl+click or double-click) correctly accepts `inf` and `-inf`.
