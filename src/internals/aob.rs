@@ -1626,6 +1626,46 @@ pub const VIEW_BOUNDING_SPHERE: Aob = Aob {
 // vanilla_bugfixes
 // ---------------------------------------------------------------------------------------
 
+// Map resize
+
+/// `render_frame_main(simulation, window, _, _, _, _)` (1.15.27 `0x1407b01a0`): draws a frame of
+/// the game, 3D scene or map, then the UI. The last two arguments are on the stack. See
+/// stormworks-internals `notes/map-rendering.md`.
+#[rustfmt::skip]
+pub const RENDER_FRAME: Aob = Aob {
+    finds: "entry of the game's frame drawing (`FUN_140813340`)",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x48, 0x8b, 0xc4,                               // MOV    RAX,RSP
+        0x55, 0x53, 0x56, 0x57,                         // PUSH   RBP,RBX,RSI,RDI
+        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, // PUSH   R12,R13,R14,R15
+        0x48, 0x8d, 0xa8, _, _, _, _,                   // LEA    RBP,[RAX-0x318]
+        0x48, 0x81, 0xec, _, _, _, _,                   // SUB    RSP,0x3d8
+        0x0f, 0x29, 0x70, _,                            // MOVAPS [RAX-0x58],XMM6
+        0x0f, 0x29, 0x78, _,                            // MOVAPS [RAX-0x68],XMM7
+        0x44, 0x0f, 0x29, 0x40, _,                      // MOVAPS [RAX-0x78],XMM8
+        0x44, 0x0f, 0x29, 0x88, _, _, _, _,             // MOVAPS [RAX-0x88],XMM9
+        0x44, 0x0f, 0x29, 0x90, _, _, _, _,             // MOVAPS [RAX-0x98],XMM10
+        0x44, 0x0f, 0x29, 0x98, _, _, _, _,             // MOVAPS [RAX-0xa8],XMM11
+        0x44, 0x0f, 0x29, 0xa0, _, _, _, _,             // MOVAPS [RAX-0xb8],XMM12
+        0x44, 0x0f, 0x29, 0xa8, _, _, _, _,             // MOVAPS [RAX-0xc8],XMM13
+        0x44, 0x0f, 0x29, 0xb0, _, _, _, _,             // MOVAPS [RAX-0xd8],XMM14
+        0x44, 0x0f, 0x29, 0xb8, _, _, _, _,             // MOVAPS [RAX-0xe8],XMM15
+        0x48, 0x8b, 0x05, _, _, _, _,                   // MOV    RAX,[security_cookie]
+        0x48, 0x33, 0xc4,                               // XOR    RAX,RSP
+        0x48, 0x89, 0x85, _, _, _, _,                   // MOV    [RBP+0x220],RAX
+        0x4d, 0x8b, 0xf9,                               // MOV    R15,R9
+        0x4c, 0x89, 0x4c, 0x24, _,                      // MOV    [RSP+0x58],R9
+        0x4d, 0x8b, 0xe8,                               // MOV    R13,R8
+        0x48, 0x8b, 0xf2,                               // MOV    RSI,RDX (window)
+        0x48, 0x89, 0x54, 0x24, _,                      // MOV    [RSP+0x48],RDX
+        0x4c, 0x8b, 0xf1,                               // MOV    R14,RCX (simulation)
+        0x48, 0x8b, 0x85, _, _, _, _,                   // MOV    RAX,[RBP+0x340] (5th argument)
+        0x48, 0x89, 0x44, 0x24, _,                      // MOV    [RSP+0x50],RAX
+        0x48, 0x8b, 0xbd, _, _, _, _                    // MOV    RDI,[RBP+0x348] (6th argument)
+    ],
+};
+
 // Fast Server Join
 
 /// The loop that waits for Steam to confirm the client's auth ticket when joining a server, in

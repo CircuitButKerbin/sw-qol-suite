@@ -8,10 +8,12 @@
 //! - [`server_list`]: refreshing the Internet server list too quickly no longer empties it.
 //! - [`grid_edge`]: no hang spawning a vehicle with linear tracks at the editor grid's edge.
 //! - [`missing_collision`]: no crash adding a world object whose collision file didn't load.
+//! - [`map_resize`]: the map screen isn't distorted by resizing the window while it's open.
 
 mod cabin_air;
 mod fast_join;
 mod grid_edge;
+mod map_resize;
 mod missing_collision;
 mod server_list;
 
@@ -41,6 +43,7 @@ impl Tweak for VanillaBugfixesTweak {
         let toggle = server_list::patch(toggle)?;
         let toggle = grid_edge::patch(toggle)?;
         let toggle = missing_collision::patch(toggle)?;
+        let toggle = map_resize::patch(toggle)?;
         toggle.build()?;
         Ok(Self)
     }
