@@ -253,6 +253,13 @@ is how to work by it. If the two disagree, `CONTRIBUTING` is right: say so and f
 - Check that a branch compiles before it is merged to the nightly. Merging and pushing are the
   user's call.
 
+**Committing**
+
+- Commit freely, without asking, on `feat/*`, `fix/*` and `development`.
+- Ask before committing or merging anything to `nightly`.
+- Commits on `feat/*` and `fix/*` can be unsigned (`git commit --no-gpg-sign`): they are squashed
+  before they are integrated.
+
 **Fixing a released version**: make the fix on `fix/*`, squash-merge it to `nightly`,
 then `git cherry-pick -x` that commit onto the `vX.Y.x` branch. Never merge the nightly into a release branch.
 
