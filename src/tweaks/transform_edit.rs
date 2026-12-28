@@ -11,6 +11,7 @@ use crate::keybinds::{self, Chord, Keybind};
 use hudhook::imgui::Key;
 use memory_rs::{
     internal::injections::{Inject, Injection},
+    internal::memory_region::MemoryRegion,
 };
 use crate::internals::aob;
 
@@ -18,7 +19,7 @@ use crate::internals::editor::{self, GameStateEditor, Transform};
 use crate::internals::vehicle::{self, ComponentBase};
 
 use super::{Defaults, EditSection, InjectAt, Tweak, TweakConfig};
-use crate::mem::{call_target, ok, rd, wr, FnSlot};
+use crate::mem::{call_target, ok, rd, readable, wr, FnSlot};
 
 const EDIT_TRANSFORM_DEFAULTS: Defaults<bool> = Defaults::new(true, false);
 const SHIFT_COPY_TRANSFORM_DEFAULTS: Defaults<bool> = Defaults::new(true, false);
@@ -90,7 +91,8 @@ fn transform() -> Option<*mut Transform> {
 pub struct TransformEditTweak {
     disable_quaternion_slerp: bool,
     disable_quaternion_slerp_injection: Injection,
-    safety_check_inject: Injection,
+    /// None when another mod already guards the loop (see [`step_count_guarded`]).
+    safety_check_inject: Option<Injection>,
 }
 
 impl TransformEditTweak {
@@ -100,10 +102,14 @@ impl TransformEditTweak {
             self.disable_quaternion_slerp = !self.disable_quaternion_slerp;
             if self.disable_quaternion_slerp {
                 self.disable_quaternion_slerp_injection.inject();
-                self.safety_check_inject.inject();
+                if let Some(inject) = &mut self.safety_check_inject {
+                    inject.inject();
+                }
             } else {
                 self.disable_quaternion_slerp_injection.remove_injection();
-                self.safety_check_inject.remove_injection();
+                if let Some(inject) = &mut self.safety_check_inject {
+                    inject.remove_injection();
+                }
                 Self::force_update_quaternion();
             }
         }
@@ -173,21 +179,26 @@ impl Tweak for TransformEditTweak {
         // EAX here ends up being an increment count for a loop
         // but some matrices cause it to calculate 0 so the loop hangs
 
-        let mut safety_check_inject = builder
-            .injection(
-                &aob::ROTATION_STEP_COUNT,
-                {
-                    // CALL safety_check
-                    let mut inject = vec![0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08];
-                    inject.extend_from_slice(&(safety_check as *const () as usize).to_le_bytes());
-                    // pad with NOP
-                    inject.resize(aob::ROTATION_STEP_COUNT.size(), 0x90);
-                    inject
-                },
-                InjectAt::Start,
-            )?;
-
-        safety_check_inject.inject();
+        let safety_check_inject = if step_count_guarded(builder.region) {
+            crate::log::line("transform edit: another mod already guards the placement loop; using its guard");
+            None
+        } else {
+            let mut inject = builder
+                .injection(
+                    &aob::ROTATION_STEP_COUNT,
+                    {
+                        // CALL safety_check
+                        let mut inject = vec![0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08];
+                        inject.extend_from_slice(&(safety_check as *const () as usize).to_le_bytes());
+                        // pad with NOP
+                        inject.resize(aob::ROTATION_STEP_COUNT.size(), 0x90);
+                        inject
+                    },
+                    InjectAt::Start,
+                )?;
+            inject.inject();
+            Some(inject)
+        };
 
 
         #[rustfmt::skip]
@@ -578,6 +589,24 @@ fn is_orthonormal(matrix: &[i32; 9]) -> bool {
     let is_det_positive = det(matrix) >= 0;
 
     is_normalized && is_orthogonal && is_det_positive
+}
+
+/// Whether another mod already keeps all three increment counts at 1 or more, as
+/// [`safety_check`] does. Any other change of that code doesn't count: without a guard, placing
+/// a component with some matrices hangs the game.
+fn step_count_guarded(region: &MemoryRegion) -> bool {
+    let Ok(at) = aob::ROTATION_STEP_COUNT_GUARDED.find(region) else { return false };
+    aob::ROTATION_STEP_COUNT_GUARD_CALLS.into_iter().all(|offset| {
+        let call = at.wrapping_add_signed(offset);
+        // SAFETY: the calls are next to the match, in the same function of the game's code, and
+        // the target is checked to be readable before it is read.
+        unsafe {
+            call_target(call).is_ok_and(|guard| {
+                readable(guard, aob::STEP_COUNT_GUARD.len())
+                    && rd::<[u8; aob::STEP_COUNT_GUARD.len()]>(guard) == aob::STEP_COUNT_GUARD
+            })
+        }
+    })
 }
 
 /// Called from the patched increment calculation (see `safety_check_inject`): redoes the

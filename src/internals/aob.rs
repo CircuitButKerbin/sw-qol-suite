@@ -1229,6 +1229,36 @@ pub const ROTATION_STEP_COUNT: Aob = Aob {
     ],
 };
 
+/// The code of [`ROTATION_STEP_COUNT`] with the hang already fixed by another mod: the swml mod
+/// Performance Mod (`physics_fixes`, "part placing", seen in 0.33.0) replaces the `CDQ; XOR; SUB`
+/// of each of the three increment counts by a call of [`STEP_COUNT_GUARD`]. The other two calls
+/// are at `ROTATION_STEP_COUNT_GUARD_CALLS` too.
+#[rustfmt::skip]
+pub const ROTATION_STEP_COUNT_GUARDED: Aob = Aob {
+    finds: "another mod's guard on a loop's increment count in component placement",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x41, 0x03, 0xc6,       // ADD        EAX,R14D
+        0x8b, 0x4d, 0x18,       // MOV        ECX,dword ptr [RBP + 0x18]
+        0x41, 0x0f, 0xaf, 0xc9, // IMUL       ECX,R9D
+        0x03, 0xc1,             // ADD        EAX,ECX
+        0xe8, _, _, _, _,       // CALL       guard
+        0x89, 0x44, 0x24, _     // MOV        dword ptr [RSP + 0x5c],EAX
+    ],
+};
+/// Where the calls of the guard are, from the start of [`ROTATION_STEP_COUNT_GUARDED`].
+pub const ROTATION_STEP_COUNT_GUARD_CALLS: [isize; 3] = [-0x44, -0x19, 0xc];
+/// What the calls run: `EAX = max(abs(EAX), 1)`.
+#[rustfmt::skip]
+pub const STEP_COUNT_GUARD: [u8; 12] = [
+    0x99,                   // CDQ
+    0x33, 0xc2,             // XOR        EAX,EDX
+    0x2b, 0xc2,             // SUB        EAX,EDX
+    0x83, 0xf8, 0x01,       // CMP        EAX,1
+    0x83, 0xd0, 0x00,       // ADC        EAX,0
+    0xc3,                   // RET
+];
+
 /// Written 2026-06-05, between the 1.15.8 and 1.15.19 updates.
 #[rustfmt::skip]
 pub const CTRL_CLICK_EYEDROP: Aob = Aob {
@@ -2000,5 +2030,24 @@ pub const STEP_TICK_CAP: Aob = Aob {
     ],
 };
 pub const STEP_TICK_CAP_VALUE: usize = 12;
+
+/// The code of [`STEP_TICK_CAP`] with the cap taken over by another mod: the swml mod Network
+/// Fixes (`network_fixes`, "editor catch-up", seen in 1.18.0) replaces the `MOV R15D,10` by a
+/// jump to a stub that picks the cap.
+#[rustfmt::skip]
+pub const STEP_TICK_CAP_TAKEN: Aob = Aob {
+    finds: "another mod's change of the client step's cap of 10 world ticks per call",
+    version: version::V1_15_33,
+    build: || generate_aob_pattern![
+        0x41, 0xf7, 0xf0,                               // DIV    R8D (elapsed / interval)
+        0x8b, 0xcf,                                     // MOV    ECX,EDI
+        0x85, 0xc0,                                     // TEST   EAX,EAX
+        0x0f, 0x45, 0xc8,                               // CMOVNZ ECX,EAX
+        0xe9, _, _, _, _,                               // JMP    stub
+        0x90,                                           // NOP
+        0x41, 0x3b, 0xcf,                               // CMP    ECX,R15D
+        0x44, 0x0f, 0x42, 0xf9                          // CMOVC  R15D,ECX
+    ],
+};
 
 // ---------------------------------------------------------------------------------------

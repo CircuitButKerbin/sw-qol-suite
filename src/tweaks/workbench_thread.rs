@@ -34,12 +34,18 @@
 //! **Limits.** The client step accounts for at most 100 ms per call and runs at most 10 ticks
 //! per call ([`aob::STEP_TIME_CAP`], [`aob::STEP_TICK_CAP`]). Raising them lets the client
 //! work off a backlog faster (in longer steps).
+//!
+//! **Network Fixes** (a swml mod) paces the client's world in the workbench itself, by hooking
+//! the step selector and taking over the tick cap. With it loaded the thread is never kept (the
+//! two haven't been tried together), and when it has taken the tick cap that slider does nothing.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hudhook::imgui::Ui;
+use hudhook::windows::core::w;
+use hudhook::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use winapi::um::processthreadsapi::GetCurrentThreadId;
 
 use crate::i18n::{tr, tr1};
@@ -175,6 +181,12 @@ fn is_client() -> bool {
     ok(addr) && unsafe { rd::<u8>(addr) } == 0
 }
 
+/// Whether the swml mod Network Fixes is loaded (see the module comment).
+fn network_fixes_loaded() -> bool {
+    // SAFETY: a plain module lookup; the handle isn't kept.
+    unsafe { GetModuleHandleW(w!("network_fixes.dll")) }.is_ok()
+}
+
 /// Whether the vehicle editor's per-frame update should do nothing: it was called by the client
 /// step on the update thread, and the main thread runs it instead. Asked by the one hook on that
 /// update (`paint_copy`).
@@ -272,6 +284,7 @@ extern "system" fn switch_hook(game: usize, a2: usize, application: usize) -> us
             && ok(cur)
             && running
             && is_client()
+            && !network_fixes_loaded()
             && super::paint_copy::editor_update_hooked()
             && next.is_some_and(|s| game_step::is_vehicle_editor(s));
         if !keep {
@@ -371,10 +384,12 @@ impl Tweak for WorkbenchThreadTweak {
                  its main thread, between the workbench's frames, and can fall behind the server.\n\
                  This keeps the world on its own thread there, as it is outside the workbench:\n\
                  its ticks then run while the main thread waits for the frame to be shown.\n\
-                 Only as a client; takes effect the next time you enter a workbench.",
+                 Only as a client; takes effect the next time you enter a workbench.\n\
+                 Not available with the SWML mod Network Fixes, which does its own catching up.",
             )
             .config_key("keep_update_thread")
             .on_value_changed(|on| ENABLED.store(on, Ordering::Relaxed))
+            .disabled_when(network_fixes_loaded)
             .build()?;
 
         let time_cap = builder.number_injection::<u32>(
@@ -392,19 +407,30 @@ impl Tweak for WorkbenchThreadTweak {
             .injection(time_cap)
             .build()?;
 
-        let tick_cap = builder.number_injection::<u32>(
-            &aob::STEP_TICK_CAP,
-            InjectAt::StartOffset(aob::STEP_TICK_CAP_VALUE.try_into()?),
-        )?;
-        builder
+        // another mod's cap is left alone; the slider stays, greyed out, so that its saved value does
+        let tick_cap = if aob::STEP_TICK_CAP_TAKEN.find(builder.region).is_ok() {
+            crate::log::line("workbench thread: another mod sets the world ticks per step; leaving that to it");
+            None
+        } else {
+            Some(builder.number_injection::<u32>(
+                &aob::STEP_TICK_CAP,
+                InjectAt::StartOffset(aob::STEP_TICK_CAP_VALUE.try_into()?),
+            )?)
+        };
+        let taken = tick_cap.is_none();
+        let mut slider = builder
             .slider("World Ticks per Step", TICK_CAP_DEFAULTS, 10, 60)
             .tooltip(
                 "The most server updates the client's world runs in one step (the game: 10).\n\
-                 Higher catches up faster, in longer steps.",
+                 Higher catches up faster, in longer steps.\n\
+                 Greyed out when another mod (Network Fixes) sets this.",
             )
             .config_key("step_tick_cap")
-            .injection(tick_cap)
-            .build()?;
+            .disabled_when(move || taken);
+        if let Some(tick_cap) = tick_cap {
+            slider = slider.injection(tick_cap);
+        }
+        slider.build()?;
 
         Ok(Self { _step: selector, _switch: switch, _frame: frame, _render: render })
     }

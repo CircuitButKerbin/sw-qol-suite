@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Pipe Network overlay: networks that run through the same voxels (stretched pipes passing each other), or where one turns on another's path, are drawn side by side a few pixels apart instead of on top of each other.
 
 ### Fixed
+- Placement Transform Editing failing to load as a swml mod alongside Performance Mod, which fixes the same hang in the same place; its fix is now used.
+- The Multiplayer tab's workbench settings failing to load as a swml mod alongside Network Fixes. World Ticks per Step and Keep World Thread in Workbench are greyed out with it, as it does its own catching up.
 - Disable Placement Support Check doing nothing as a swml mod alongside Editor QOLs (Smart Piping), and turning it off then likely crashing the game.
 - Compartment overlay and Vehicle Properties showing fluid volumes ten times too small: the game shows 15.625 L per voxel, not 1.5625.
 - Compartment overlay disagreeing with the game around hand-edited parts and custom doors: a part whose transform isn't a plain rotation (stretched, sheared) gives no walls at all in the game, and now none here either; custom door frames are traced round the way the game traces them, from their first corner, and an opening is left open, as in the game, when a wall piece already lies inside it.
