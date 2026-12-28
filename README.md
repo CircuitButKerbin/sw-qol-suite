@@ -63,18 +63,21 @@ The main window can open the following windows:
 - Keybinds: lists the keys the tool listens for, and lets you change them.
 - Credits: displays contributors and the libraries the tool depends on.
 - Component Properties: displays when a block is selected and a tweak is enabled. Used to xml properties.
-- Sign Paint: used for advanced editing of paint blocks.
+- Sign Paint: turns on sign selection, shows the selected and copied paint, and copies, pastes, imports and exports it. Also opens when a sign is selected, unless Open on Selection is off.
+- Overlays: turns the editor overlays on and off.
+- Overlay Settings: the options of each overlay, opened with the Settings button in the Overlays window.
+- Paint Color: color picker and palettes for the editor's paint color. RGB can be shown in percent, and HSV in degrees and percent, instead of 0 to 255. The square beside the wheel shows the color as the game rounds it (as does the hex value); the wheel and the numbers show it as you selected it.
 
 ### Cheat Sheet
   Numpad controls the placement transform. Each key maps to the 3x3 matrix. Holding LAlt and pressing decreases the value. Regular presses increases it. Pressing U, I, O while holding shift does a corrected (global) flip of the transform, you can also use the buttons under the transform panel.
   <br>
-  The color wheel can be changed from an square to a triangle by right-clicking.
-  The paintblock selection tool is easy to miss, and is at the bottom of the Editor Tools tab.
+  The color wheel can be changed from an square to a triangle by right-clicking. Save Config remembers the choice.
+  The paintblock selection tool is easy to miss: open it with the Sign Paint button at the bottom of the Editor Tools tab.
   If you prefer the old location of placement transform matrix, toggle "Placement Transform Below Tweaks" in Preferences.
   <br>
   You can quick-load/import vehicle files anywhere on disk using the Load File and Import File buttons in the Editor Tools tab.
   <br>
-  Overlays can be configured through the Settings menu located below them, within the respective tabs.
+  Overlays are switched on and off in their own window, opened with the Overlays button in the Editor Tools tab. The Settings button below them opens a window with a tab for each overlay.
 
 ## Game Updates
 Patches are configured so they should be portable across updates; if they fail to port, the "Errors" window will show what patches failed to apply and the tweaks that depended on the patch.

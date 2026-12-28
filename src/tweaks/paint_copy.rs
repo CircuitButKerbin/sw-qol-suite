@@ -76,7 +76,7 @@ use crate::internals::aob;
 
 use super::editor_overlay::{current_editor, editor_camera};
 use crate::overlay::{Camera, Painter, Prim};
-use super::{file_dialog, EditorTool, Tweak, TweakConfig, SIGN_PAINT_WANTS_INPUT};
+use super::{file_dialog, EditorTool, Tweak, TweakConfig, MENU_SHOWN, SIGN_PAINT_WANTS_INPUT};
 use crate::internals::vehicle::{
     self, component_count, live_components, mirror_signs, read_bodies, read_layer, write_layer, BodySnap, Comp, DefInfo,
     DEF_FLAG_NO_LIT, M3, SIGN_TYPE, V3,
@@ -1063,6 +1063,7 @@ fn import_clip(path: &Path) -> anyhow::Result<Clip> {
 
 // ---------------------------------------------------------------------------------------
 
+#[allow(clippy::struct_excessive_bools)]
 pub struct PaintCopyTweak {
     update_detour: crate::mem::Hook<UpdateFn>,
     editor: usize,
@@ -1078,9 +1079,12 @@ pub struct PaintCopyTweak {
     clip: Option<Arc<Clip>>,
     /// writes that restore what the last paste overwrote
     undo: Option<Vec<SignWrite>>,
-    /// last action's problem / result, shown in the tools and window
+    /// last action's problem / result, shown in the window
     status: Option<String>,
-    show_window: bool,
+    /// the window is open: with the menu hidden, it still only shows in paint mode
+    open: bool,
+    /// selecting a sign opens the window
+    open_on_select: bool,
     /// the part of the selection that copy, paste and export work on (kept inside it by `fit`)
     mask: Rect,
     /// size of the group `mask` was set for; a group of another size starts with a full mask
@@ -1133,7 +1137,8 @@ impl Tweak for PaintCopyTweak {
             clip: None,
             undo: None,
             status: None,
-            show_window: true,
+            open: false,
+            open_on_select: true,
             mask: [0; 4],
             mask_for: (0, 0),
             fill_excess: false,
@@ -1158,35 +1163,11 @@ impl Tweak for PaintCopyTweak {
         if tool != EditorTool::PaintCopy {
             return Ok(());
         }
-        let mut enabled = ENABLED.load(Ordering::Relaxed);
-        if ui.checkbox(tr("Sign Paint Selection"), &mut enabled) {
-            ENABLED.store(enabled, Ordering::Relaxed);
-            if !enabled {
-                self.group = None;
-            }
+        if ui.button(tr("Sign Paint")) {
+            self.open = !self.open;
         }
         if ui.is_item_hovered() {
-            ui.tooltip_text(
-                tr1("In paint mode, {}+Click a Paintable Sign or Indicator to select an sign.\n\
-                 EXPERIMENTAL: USE WITH CAUTION!.\n\
-                 (default: false, vanilla: false)", SELECT.display()),
-            );
-        }
-        if !enabled {
-            return Ok(());
-        }
-        match &self.group {
-            Some(g) => ui.text(trf("Selected: {} x {} px, {} signs", &[&g.width(), &g.height(), &g.signs()])),
-            None => ui.text_disabled(tr1("{}+Click a sign in paint mode.", SELECT.display())),
-        }
-        match &self.clip {
-            Some(c) => ui.text(trf("Clipboard: {} x {} px", &[&c.width, &c.height])),
-            None => ui.text_disabled(tr("Clipboard empty.")),
-        }
-        self.buttons(ui);
-        ui.checkbox(tr("Preview Window"), &mut self.show_window);
-        if let Some(status) = &self.status {
-            ui.text_colored([1.0, 0.6, 0.2, 1.0], status);
+            ui.tooltip_text(tr("Select, copy and paste the paint of signs and indicators."));
         }
         Ok(())
     }
@@ -1198,20 +1179,26 @@ impl Tweak for PaintCopyTweak {
         let editor = current_editor().unwrap_or(0);
         if editor == 0 || editor != self.editor {
             self.reset(editor);
-            if editor == 0 {
-                return Ok(());
-            }
         }
-        if !ENABLED.load(Ordering::Relaxed) || unsafe { rd::<i32>(editor + editor::off::ED_MODE) } != editor::MODE_PAINT {
+        let painting = editor != 0
+            && ENABLED.load(Ordering::Relaxed)
+            && unsafe { rd::<i32>(editor + editor::off::ED_MODE) } == editor::MODE_PAINT;
+        let menu = MENU_SHOWN.load(Ordering::Relaxed);
+        let window_shown = self.open && menu;
+        if !painting && !window_shown {
             return Ok(());
         }
 
+        // the window can show outside paint mode too, so the selection is kept up to date there
         unsafe {
             let io = ui.io();
-            let clicked = ui.is_mouse_clicked(MouseButton::Left) && SELECT.held() && !io.want_capture_mouse;
+            let clicked = painting && ui.is_mouse_clicked(MouseButton::Left) && SELECT.held() && !io.want_capture_mouse;
             if clicked {
                 self.refresh(editor);
                 self.select(&editor_camera(editor, io.display_size), io.mouse_pos);
+                if self.open_on_select && self.group.is_some() {
+                    self.open = true;
+                }
             } else if self.group.is_some() {
                 let count = component_count(editor);
                 let stale = count != self.count
@@ -1223,25 +1210,9 @@ impl Tweak for PaintCopyTweak {
                 }
             }
 
-            // a new (or differently sized) selection starts with all of it masked in
-            if let Some(size) = self.group.as_ref().map(Group::pixel_size) {
-                if size != self.mask_for {
-                    self.mask = [0, 0, size.0, size.1];
-                    self.mask_for = size;
-                }
-                self.mask = fit(self.mask, size.0, size.1);
-            }
-            self.take_file_result();
-            // and so does a new clipboard
-            if let Some(size) = self.clip.as_ref().map(|c| (c.width, c.height)) {
-                if size != self.clip_mask_for {
-                    self.clip_mask = [0, 0, size.0, size.1];
-                    self.clip_mask_for = size;
-                }
-                self.clip_mask = fit(self.clip_mask, size.0, size.1);
-            }
+            self.update_masks();
 
-            if !io.want_capture_keyboard {
+            if painting && !io.want_capture_keyboard {
                 if COPY.pressed(ui) {
                     self.copy();
                 } else if PASTE.pressed(ui) {
@@ -1251,7 +1222,7 @@ impl Tweak for PaintCopyTweak {
                 }
             }
 
-            if let Some(group) = &self.group {
+            if let Some(group) = self.group.as_ref().filter(|_| painting) {
                 if let Some(body) = self.bodies.get(group.body) {
                     let painter = Painter::new(editor_camera(editor, io.display_size));
                     let covered: Vec<bool> = group.image(body, vehicle::off::COMP_PIXELS, false).iter().map(Option::is_some).collect();
@@ -1260,7 +1231,7 @@ impl Tweak for PaintCopyTweak {
                 }
             }
 
-            if self.show_window && (self.group.is_some() || self.clip.is_some()) {
+            if self.open && (menu || self.group.is_some() || self.clip.is_some()) {
                 self.window(ui);
             }
         }
@@ -1280,7 +1251,7 @@ impl Tweak for PaintCopyTweak {
             ENABLED.store(v, Ordering::Relaxed);
         }
         if let Some(v) = value.get("preview_window").and_then(toml::Value::as_bool) {
-            self.show_window = v;
+            self.open_on_select = v;
         }
         if let Some(v) = value.get("zoom_to_fit").and_then(toml::Value::as_bool) {
             self.zoom_to_fit = v;
@@ -1297,7 +1268,7 @@ impl Tweak for PaintCopyTweak {
     fn save_config(&mut self) -> anyhow::Result<toml::value::Table> {
         let mut map = toml::value::Table::new();
         map.insert("enabled".to_owned(), toml::Value::Boolean(ENABLED.load(Ordering::Relaxed)));
-        map.insert("preview_window".to_owned(), toml::Value::Boolean(self.show_window));
+        map.insert("preview_window".to_owned(), toml::Value::Boolean(self.open_on_select));
         map.insert("fill_excess".to_owned(), toml::Value::Boolean(self.fill_excess));
         map.insert("zoom_to_fit".to_owned(), toml::Value::Boolean(self.zoom_to_fit));
         map.insert("fill_color".to_owned(), toml::Value::Integer(i64::from(self.fill_rgba())));
@@ -1314,6 +1285,27 @@ impl PaintCopyTweak {
         self.undo = None;
         self.status = None;
         self.count = 0;
+    }
+
+    /// Takes a finished import's clipboard, and keeps the masks inside what they are masks of.
+    fn update_masks(&mut self) {
+        // a new (or differently sized) selection starts with all of it masked in
+        if let Some(size) = self.group.as_ref().map(Group::pixel_size) {
+            if size != self.mask_for {
+                self.mask = [0, 0, size.0, size.1];
+                self.mask_for = size;
+            }
+            self.mask = fit(self.mask, size.0, size.1);
+        }
+        self.take_file_result();
+        // and so does a new clipboard
+        if let Some(size) = self.clip.as_ref().map(|c| (c.width, c.height)) {
+            if size != self.clip_mask_for {
+                self.clip_mask = [0, 0, size.0, size.1];
+                self.clip_mask_for = size;
+            }
+            self.clip_mask = fit(self.clip_mask, size.0, size.1);
+        }
     }
 
     unsafe fn refresh(&mut self, editor: usize) {
@@ -1564,6 +1556,31 @@ impl PaintCopyTweak {
         });
     }
 
+    /// The top of the window: turning the tool on and off. Returns whether it is on.
+    fn enable_controls(&mut self, ui: &Ui) -> bool {
+        let mut enabled = ENABLED.load(Ordering::Relaxed);
+        if ui.checkbox(tr("Sign Paint Selection"), &mut enabled) {
+            ENABLED.store(enabled, Ordering::Relaxed);
+            if !enabled {
+                self.group = None;
+            }
+        }
+        if ui.is_item_hovered() {
+            ui.tooltip_text(
+                tr1("In paint mode, {}+Click a Paintable Sign or Indicator to select an sign.\n\
+                 EXPERIMENTAL: USE WITH CAUTION!.\n\
+                 (default: false, vanilla: false)", SELECT.display()),
+            );
+        }
+        if enabled {
+            ui.checkbox(tr("Open on Selection"), &mut self.open_on_select);
+            if ui.is_item_hovered() {
+                ui.tooltip_text(tr("Selecting a sign opens this window, also while the menu is hidden."));
+            }
+        }
+        enabled
+    }
+
     fn window(&mut self, ui: &Ui) {
         // images first: the window closure borrows self mutably for the buttons
         let selection = self.selection().map(|(g, body)| unsafe {
@@ -1576,42 +1593,45 @@ impl PaintCopyTweak {
         let mut open = true;
         // a collapsed window doesn't run the closure: keep clicks on its title bar from the game
         SIGN_PAINT_WANTS_INPUT.store(ui.io().want_capture_mouse, Ordering::Release);
-        ui.window(format!("{}###Sign Paint", tr("Sign Paint")))
+        ui.window(format!("{}###swqols_sign_paint", tr("Sign Paint")))
             .opened(&mut open)
+            .no_nav()
             .always_auto_resize(true)
-            .position([60.0, 300.0], Condition::FirstUseEver)
+            .position([900.0, 300.0], Condition::FirstUseEver)
             .build(|| {
-                self.buttons(ui);
-                if let Some(status) = &self.status {
-                    ui.text_colored([1.0, 0.6, 0.2, 1.0], status);
-                }
-                ui.separator();
-                match &selection {
-                    Some((bw, bh, signs, missing, base, lit)) => {
-                        ui.text(trf("Selection: {} x {} px  ({} x {} blocks)", &[bw, bh, &blocks(*bw), &blocks(*bh)]));
-                        let mut summary = tr1("{} signs.", signs);
-                        if *missing > 0 {
+                if self.enable_controls(ui) {
+                    self.buttons(ui);
+                    if let Some(status) = &self.status {
+                        ui.text_colored([1.0, 0.6, 0.2, 1.0], status);
+                    }
+                    ui.separator();
+                    match &selection {
+                        Some((bw, bh, signs, missing, base, lit)) => {
+                            ui.text(trf("Selection: {} x {} px  ({} x {} blocks)", &[bw, bh, &blocks(*bw), &blocks(*bh)]));
+                            let mut summary = tr1("{} signs.", signs);
+                            if *missing > 0 {
+                                summary.push(' ');
+                                summary.push_str(&tr1("{} empty (magenta).", missing));
+                            }
                             summary.push(' ');
-                            summary.push_str(&tr1("{} empty (magenta).", missing));
-                        }
-                        summary.push(' ');
-                        summary.push_str(tr("Top = the arrow's direction."));
-                        ui.text_disabled(summary);
-                        masked_layers(ui, "sel", base, lit.as_deref(), *bw, *bh, &mut self.mask, tr("Whole selection"), None);
-                    },
-                    None => ui.text_disabled(tr1("No selection ({}+Click a sign).", SELECT.display())),
-                }
-                ui.separator();
-                match &clip {
-                    Some(c) => {
-                        let (bw, bh) = (c.width, c.height);
-                        ui.text(trf("Clipboard: {} x {} px  ({} x {} blocks)", &[&bw, &bh, &blocks(bw), &blocks(bh)]));
-                        let lit = c.lit_preview.as_deref();
-                        let zoom = Some(&mut self.zoom_to_fit);
-                        masked_layers(ui, "clip", &c.base, lit, bw, bh, &mut self.clip_mask, tr("Whole clipboard"), zoom);
-                        self.paste_controls(ui);
-                    },
-                    None => ui.text_disabled(tr1("Clipboard empty ({} copies the selection).", COPY.display())),
+                            summary.push_str(tr("Top = the arrow's direction."));
+                            ui.text_disabled(summary);
+                            masked_layers(ui, "sel", base, lit.as_deref(), *bw, *bh, &mut self.mask, tr("Whole selection"), None);
+                        },
+                        None => ui.text_disabled(tr1("No selection ({}+Click a sign).", SELECT.display())),
+                    }
+                    ui.separator();
+                    match &clip {
+                        Some(c) => {
+                            let (bw, bh) = (c.width, c.height);
+                            ui.text(trf("Clipboard: {} x {} px  ({} x {} blocks)", &[&bw, &bh, &blocks(bw), &blocks(bh)]));
+                            let lit = c.lit_preview.as_deref();
+                            let zoom = Some(&mut self.zoom_to_fit);
+                            masked_layers(ui, "clip", &c.base, lit, bw, bh, &mut self.clip_mask, tr("Whole clipboard"), zoom);
+                            self.paste_controls(ui);
+                        },
+                        None => ui.text_disabled(tr1("Clipboard empty ({} copies the selection).", COPY.display())),
+                    }
                 }
                 // keep clicks and keys meant for this window (the masks' fields, the arrow keys)
                 // from the game
@@ -1620,7 +1640,7 @@ impl PaintCopyTweak {
                 SIGN_PAINT_WANTS_INPUT.store(wants_input, Ordering::Release);
             });
         if !open {
-            self.show_window = false;
+            self.open = false;
         }
     }
 }

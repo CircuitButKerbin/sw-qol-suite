@@ -280,6 +280,9 @@ struct MainHud {
     show_credits: bool,
     show_preferences: bool,
     show_keybinds: bool,
+    show_overlays: bool,
+    show_overlay_settings: bool,
+    show_paint_color: bool,
     preferences: Preferences,
     /// Code of the UI language (`swqol/lang-<code>.csv`); empty for English. Saved with the
     /// preferences.
@@ -301,6 +304,9 @@ impl MainHud {
             show_credits: false,
             show_preferences: false,
             show_keybinds: false,
+            show_overlays: false,
+            show_overlay_settings: false,
+            show_paint_color: false,
             preferences: Preferences::DEFAULT,
             language: String::new(),
             languages: vec![],
@@ -578,23 +584,64 @@ impl MainHud {
             self.render_tool(ui, EditorTool::CameraSpeed);
         }
 
-        separator_text(ui, tr("Overlays"));
-        ui.indent_by(8.0);
-        self.render_tool(ui, EditorTool::Overlays);
-        if let Some(_node) = ui.tree_node(format!("{}##overlay_settings", tr("Settings"))) {
-            self.render_tool(ui, EditorTool::OverlaySettings);
+        ui.separator();
+        if ui.button(tr("Overlays")) {
+            self.show_overlays = !self.show_overlays;
         }
-        ui.unindent_by(8.0);
-
-        separator_text(ui, tr("Paint Color"));
-        ui.indent_by(8.0);
-        self.render_tool(ui, EditorTool::PaintColor);
-        ui.unindent_by(8.0);
-
-        separator_text(ui, tr("Sign Paint"));
-        ui.indent_by(8.0);
+        if ui.is_item_hovered() {
+            ui.tooltip_text(tr("Choose what is drawn over the vehicle in the editor."));
+        }
+        ui.same_line();
+        if ui.button(tr("Paint Color")) {
+            self.show_paint_color = !self.show_paint_color;
+        }
+        if ui.is_item_hovered() {
+            ui.tooltip_text(tr("Color picker and palettes for the editor's paint color."));
+        }
+        ui.same_line();
+        // only the button: the tweak draws the window, which also shows while the menu is hidden
         self.render_tool(ui, EditorTool::PaintCopy);
-        ui.unindent_by(8.0);
+    }
+
+    /// The windows opened from the Editor Tools tab (and from each other), while they're open.
+    fn render_editor_windows(&mut self, ui: &Ui) {
+        if self.show_overlays {
+            let mut open = true;
+            ui.window(format!("{}###swqols_overlays", tr("Overlays")))
+                .opened(&mut open)
+                .no_nav()
+                .always_auto_resize(true)
+                .position([650., 50.], Condition::FirstUseEver)
+                .build(|| {
+                    self.render_tool(ui, EditorTool::Overlays);
+                    if ui.button(tr("Settings")) {
+                        self.show_overlay_settings = !self.show_overlay_settings;
+                    }
+                });
+            self.show_overlays = open;
+        }
+
+        if self.show_overlay_settings {
+            let mut open = true;
+            ui.window(format!("{}###swqols_overlay_settings", tr("Overlay Settings")))
+                .opened(&mut open)
+                .no_nav()
+                .always_auto_resize(true)
+                .position([900., 50.], Condition::FirstUseEver)
+                .build(|| self.render_tool(ui, EditorTool::OverlaySettings));
+            self.show_overlay_settings = open;
+        }
+
+        if self.show_paint_color {
+            let mut open = true;
+            ui.window(format!("{}###swqols_paint_color", tr("Paint Color")))
+                .opened(&mut open)
+                .no_nav()
+                .always_auto_resize(true)
+                .position([650., 300.], Condition::FirstUseEver)
+                .build(|| self.render_tool(ui, EditorTool::PaintColor));
+            self.show_paint_color = open;
+        }
     }
 
     fn uninit(&mut self) {
@@ -778,6 +825,7 @@ impl ImguiRenderLoop for MainHud {
             });
         style_padding.end();
 
+        tweaks::MENU_SHOWN.store(self.show, std::sync::atomic::Ordering::Relaxed);
         for (tw, _) in &mut self.tweaks {
             if let Err(e) = tw.constant_render(ui) {
                 self.errors.entry(tw.title().to_owned()).or_default().push(e);
@@ -909,6 +957,8 @@ impl ImguiRenderLoop for MainHud {
                     }
                 }
             });
+
+        self.render_editor_windows(ui);
 
         if self.show_credits {
             render_credits(ui, &mut self.show_credits);

@@ -68,10 +68,14 @@ pub static PERCENT_AS_DECIMAL: std::sync::atomic::AtomicBool = std::sync::atomic
 /// [`OVERLAY_WANTS_INPUT`] for the vehicle properties window.
 pub static VEHICLE_PROPERTIES_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the menu is shown this frame, for tweaks whose window shows both with it and without.
+pub static MENU_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Set while a swQolSuite modal (e.g. a disclaimer) is open: all input goes to it, not the game.
 pub static MODAL_WANTS_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Sections of the main window's "Editor Tools" tab. The tab is laid out by `lib.rs`; each tweak
+/// Sections of the main window's "Editor Tools" tab and of the windows opened from it (Overlays,
+/// Overlay Settings, Paint Color). They are laid out by `lib.rs`; each tweak
 /// draws the sections it owns from `Tweak::render_tool`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorTool {
@@ -81,11 +85,11 @@ pub enum EditorTool {
     CameraSpeed,
     /// The overlay on/off checkboxes.
     Overlays,
-    /// Contents of the overlays' "Settings" node.
+    /// Contents of the "Overlay Settings" window.
     OverlaySettings,
     /// The paint colour picker.
     PaintColor,
-    /// Sign paint group selection.
+    /// The button that opens the sign paint window (the tweak draws the window itself).
     PaintCopy,
     /// Loading a vehicle from a file anywhere on disk.
     VehicleFile,
