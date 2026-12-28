@@ -5,13 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org).
 
-## [0.4.4]
+## [0.4.4] - 2026-12-28
 
 ### Added
 - `swQolSuite.log` to log information if the mod rendering is broken. (OpenGL debugging is enabled by creating an `swqol-opengl-debug.txt` in the game root.)
+- "Vanilla bugfixes" tweak patching some vanilla bugs (listed in Fixed)
 
 ### Changed
 - Updated for Stormworks v1.15.32 and v1.15.33 (Map Lag Tweak failed to load on v1.15.33).
+- Previous log is retained as "swQolSuite.log.1"
 
 ### Fixed
 - The injector crashing the game on launch on macOS (Wine).
@@ -21,10 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Vanilla: server list emptying on refresh (keeps stale entries until new ones arrive).
 - Vanilla: edge-case hang in vanilla with tracks at the edge of an vehicle octree.
 - Vanilla: crashes and hangs relating to the player being in an out-of-bounds position.
+- Vanilla: oxygen and temperature flickering when in an moving compartment
+- Vanilla: crash when an missing collider (.phys) is loaded for an tile
 - Sign Paint's hook on the workbench's per-frame update passed the game's update only five of its six arguments; the sixth (the queue of events from the world) was whatever happened to be on the stack.
 - Keys and mouse buttons staying held in the game (the camera moving on by itself) when they were let go with the cursor over one of the suite's windows, until they were pressed again.
 
-## [0.4.3-rc.1]
+## [0.4.3-rc.1] - 2026-12-09
 
 ### Added
 - Experimental feature `suspend-on-patch` for improved safety when toggling tweaks.
@@ -38,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Crash when exiting from a world to the main menu shortly after using the vehicle editor.
 - The component properties window closing when its title bar was clicked while the suite's menu was hidden with [~].
 
-## [0.4.2] 2026-12-06
+## [0.4.2] - 2026-12-06
 
 ### Fixed
 - Typing a value into a component property slider (Ctrl+click or double-click) correctly accepts `inf` and `-inf`.
