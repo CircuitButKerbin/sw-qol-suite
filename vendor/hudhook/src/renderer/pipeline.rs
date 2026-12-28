@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::renderer::input::{imgui_wnd_proc_impl, WndProcType};
+use crate::renderer::msg_filter::HeldInputs;
 use crate::renderer::RenderEngine;
 use crate::{util, ImguiRenderLoop, MessageFilter};
 
@@ -34,6 +35,7 @@ pub(crate) struct PipelineMessage(
 
 pub(crate) struct PipelineSharedState {
     pub(crate) message_filter: AtomicU32,
+    pub(crate) held_inputs: Mutex<HeldInputs>,
     pub(crate) wnd_proc: WndProcType,
     pub(crate) tx: Sender<PipelineMessage>,
 }
@@ -82,6 +84,7 @@ impl<T: RenderEngine> Pipeline<T> {
         let (tx, rx) = mpsc::channel();
         let shared_state = Arc::new(PipelineSharedState {
             message_filter: AtomicU32::new(MessageFilter::empty().bits()),
+            held_inputs: Mutex::new(HeldInputs::default()),
             wnd_proc,
             tx,
         });
@@ -204,9 +207,18 @@ unsafe extern "system" fn pipeline_wnd_proc(
     let message_filter =
         MessageFilter::from_bits_retain(shared_state.message_filter.load(Ordering::SeqCst));
 
-    if message_filter.is_blocking(msg) {
-        LRESULT(1)
-    } else {
+    // Unlocked again before the program's window procedure runs, which can send messages that
+    // come back here.
+    let passes = shared_state.held_inputs.lock().passes(
+        msg,
+        wparam.0,
+        lparam.0,
+        message_filter.is_blocking(msg),
+    );
+
+    if passes {
         CallWindowProcW(Some(shared_state.wnd_proc), hwnd, msg, wparam, lparam)
+    } else {
+        LRESULT(1)
     }
 }

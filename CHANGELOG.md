@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Vanilla: edge-case hang in vanilla with tracks at the edge of an vehicle octree.
 - Vanilla: crashes and hangs relating to the player being in an out-of-bounds position.
 - Sign Paint's hook on the workbench's per-frame update passed the game's update only five of its six arguments; the sixth (the queue of events from the world) was whatever happened to be on the stack.
+- Keys and mouse buttons staying held in the game (the camera moving on by itself) when they were let go with the cursor over one of the suite's windows, until they were pressed again.
 
 ## [0.4.3-rc.1]
 

@@ -18,3 +18,11 @@ here differs from the published crate (the crate's `tests/` and `hudbook/` are l
 
 Why: on macOS (Wine with WineMetalGL) the overlay drew nothing: no error, and
 `GL_INVALID_VALUE` pending after each frame.
+
+## `src/renderer/msg_filter.rs`, `src/renderer/pipeline.rs`
+
+- The release of a key or mouse button always reaches the program if its press did, whatever
+  `message_filter` blocks by then (`HeldInputs`).
+
+Why: a key let go while the cursor was over an overlay window stayed held in the game until it
+was pressed again. The game (GLFW) knows which keys are down only from these messages.

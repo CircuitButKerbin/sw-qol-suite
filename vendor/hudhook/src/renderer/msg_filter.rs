@@ -1,5 +1,7 @@
 //! This module contains logic for filtering windows messages.
 
+use std::collections::HashSet;
+
 use bitflags::bitflags;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -87,5 +89,132 @@ impl MessageFilter {
             WM_CLOSE => self.contains(Self::WindowClose),
             _ => false,
         }
+    }
+}
+
+/// The keys and mouse buttons the program saw go down and not come up again.
+///
+/// A filter that starts blocking while one of them is held must not block its release, or the
+/// program goes on as if it was held until it is pressed and released again.
+#[derive(Debug, Default)]
+pub(crate) struct HeldInputs(HashSet<HeldInput>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum HeldInput {
+    /// Virtual key, and scan code with the extended bit (it tells left from right).
+    Key(usize, usize),
+    Left,
+    Right,
+    Middle,
+    /// `XBUTTON1` or `XBUTTON2`.
+    Extra(usize),
+}
+
+impl HeldInputs {
+    /// Whether the program gets this message, which its filter blocks or not (`blocked`).
+    /// Has to see every message, in order.
+    pub(crate) fn passes(
+        &mut self,
+        message_id: u32,
+        wparam: usize,
+        lparam: isize,
+        blocked: bool,
+    ) -> bool {
+        let key = HeldInput::Key(wparam, (lparam as usize >> 16) & 0x1ff);
+        let extra = HeldInput::Extra((wparam >> 16) & 0xffff);
+
+        let (input, down) = match message_id {
+            WM_KEYDOWN | WM_SYSKEYDOWN => (key, true),
+            WM_KEYUP | WM_SYSKEYUP => (key, false),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => (HeldInput::Left, true),
+            WM_LBUTTONUP => (HeldInput::Left, false),
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => (HeldInput::Right, true),
+            WM_RBUTTONUP => (HeldInput::Right, false),
+            WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => (HeldInput::Middle, true),
+            WM_MBUTTONUP => (HeldInput::Middle, false),
+            WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => (extra, true),
+            WM_XBUTTONUP => (extra, false),
+            WM_KILLFOCUS => {
+                // releases go to another window from here on
+                self.0.clear();
+                return !blocked;
+            },
+            _ => return !blocked,
+        };
+
+        if down {
+            if !blocked {
+                self.0.insert(input);
+            }
+            !blocked
+        } else {
+            // `|` and not `||`: it is no longer held either way
+            self.0.remove(&input) | !blocked
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: usize = 0x57;
+    const W_DOWN: isize = 0x0011_0001;
+    const W_UP: isize = 0xc011_0001;
+
+    #[test]
+    fn release_of_a_held_key_passes() {
+        let mut held = HeldInputs::default();
+        assert!(held.passes(WM_KEYDOWN, W, W_DOWN, false));
+        // the cursor moves over a window: repeats are blocked, the release isn't
+        assert!(!held.passes(WM_KEYDOWN, W, W_DOWN, true));
+        assert!(held.passes(WM_KEYUP, W, W_UP, true));
+        // once
+        assert!(!held.passes(WM_KEYUP, W, W_UP, true));
+    }
+
+    #[test]
+    fn input_for_the_overlay_stays_blocked() {
+        let mut held = HeldInputs::default();
+        assert!(!held.passes(WM_KEYDOWN, W, W_DOWN, true));
+        assert!(!held.passes(WM_KEYUP, W, W_UP, true));
+        assert!(!held.passes(WM_LBUTTONDOWN, 1, 0, true));
+        assert!(!held.passes(WM_LBUTTONUP, 0, 0, true));
+        assert!(!held.passes(WM_MOUSEMOVE, 0, 0, true));
+    }
+
+    #[test]
+    fn mouse_buttons_are_told_apart() {
+        let mut held = HeldInputs::default();
+        assert!(held.passes(WM_RBUTTONDOWN, 2, 0, false));
+        assert!(held.passes(WM_XBUTTONDOWN, 0x0001_0020, 0, false));
+        assert!(!held.passes(WM_LBUTTONUP, 0, 0, true));
+        assert!(!held.passes(WM_XBUTTONUP, 0x0002_0000, 0, true));
+        assert!(held.passes(WM_XBUTTONUP, 0x0001_0000, 0, true));
+        assert!(held.passes(WM_RBUTTONUP, 0, 0, true));
+    }
+
+    #[test]
+    fn left_and_right_control_are_told_apart() {
+        let mut held = HeldInputs::default();
+        assert!(held.passes(WM_KEYDOWN, 0x11, 0x001d_0001, false));
+        assert!(!held.passes(WM_KEYUP, 0x11, 0xc11d_0001, true));
+        assert!(held.passes(WM_KEYUP, 0x11, 0xc01d_0001, true));
+    }
+
+    /// Alt changes which message a key's release is, but not which key it is.
+    #[test]
+    fn release_as_a_system_key_passes() {
+        let mut held = HeldInputs::default();
+        assert!(held.passes(WM_KEYDOWN, W, W_DOWN, false));
+        assert!(held.passes(WM_SYSKEYUP, W, W_UP, true));
+    }
+
+    #[test]
+    fn nothing_is_held_after_losing_the_focus() {
+        let mut held = HeldInputs::default();
+        assert!(held.passes(WM_LBUTTONDOWN, 1, 0, false));
+        assert!(held.passes(WM_KILLFOCUS, 0, 0, false));
+        assert!(!held.passes(WM_LBUTTONUP, 0, 0, true));
     }
 }
