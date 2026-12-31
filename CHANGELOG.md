@@ -23,8 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - Overlays, Paint Color and Sign Paint are windows of their own, opened and closed with buttons in the Editor Tools tab. The overlays' settings have a window too, opened with the Settings button in Overlays. In Paint Color, the color wheel is always shown; the palette and the presets each fold away on their own. The color can be entered as HSV as well as RGB and hex, with toggles to show RGB in percent and HSV in degrees and percent. The selected color is no longer rounded to what the game can store, so the hue stays put while dragging saturation and value; the square beside the wheel shows the color the game rounds it to. Save Config remembers whether the picker is a square or a triangle. Sign Paint's tools and previews are one window, which also opens when a sign is selected (Open on Selection, formerly Preview Window).
 - Disable Placement Support Check and Disable Merge Check are now hooks that share the game's function with other mods, instead of overwriting its start.
 - The suite's keys no longer fire while typing into one of its text fields, and left and right Ctrl/Shift/Alt are treated the same.
-- Compartments (Compartment overlay, Vehicle Properties' spawner capacities) are worked out from the pieces' shapes, the way the game's room crawl bounds them: sloped surfaces (wedges, pyramids, sloped windows) now close a compartment, and a triangle covers only its half of a face, so a gap beside it is found. The overlay looks on the camera's side of a slope.
-- Compartment overlay, Find holes: the holes are the fewest faces that part the compartment from the outside, found the same wherever in the compartment the camera is. A missing block shows as its one open face, not as a wall of holes across the compartment that moved with the camera. Gaps up to 5 voxels across count as holes; a wider opening is open space.
+- Compartments use the same buoyancy-surface crawler as the game does for compartment construction.
+- Compartment overlay tries harder to mark holes inside of an compartment where the game's method results in an unuseful marking.
 - Invisible Blocks overlay: blocks are coloured by the body (subgrid) they are on, in the Merge tool's colours (option "Colour by body").
 - Pipe Network overlay: networks that run through the same voxels (stretched pipes passing each other), or where one turns on another's path, are drawn side by side a few pixels apart instead of on top of each other.
 
@@ -33,8 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - The Multiplayer tab's workbench settings failing to load as a swml mod alongside Network Fixes. World Ticks per Step and Keep World Thread in Workbench are greyed out with it, as it does its own catching up.
 - The map screen being distorted, and cut off or not filling the window, when the window is resized while the map is open. (Vanilla Bugfixes)
 - Disable Placement Support Check doing nothing as a swml mod alongside Editor QOLs (Smart Piping), and turning it off then likely crashing the game.
-- Compartment overlay and Vehicle Properties showing fluid volumes ten times too small: the game shows 15.625 L per voxel, not 1.5625.
-- Compartment overlay disagreeing with the game around hand-edited parts and custom doors: a part whose transform isn't a plain rotation (stretched, sheared) gives no walls at all in the game, and now none here either; custom door frames are traced round the way the game traces them, from their first corner, and an opening is left open, as in the game, when a wall piece already lies inside it.
+- Compartment capacities (Compartment overlay, Vehicle Properties) not matching the game in some instances.
 
 ## [0.4.4] - 2026-12-28
 

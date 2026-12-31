@@ -23,15 +23,17 @@
 //!   ([`super::joint::trace`], `FUN_140519d80`). A custom frame's opening is left open when a piece
 //!   already in the face map has a corner strictly inside it (`FUN_1404e9c00`).
 //! - One that reaches the outside of the body isn't a compartment.
-//! - Its capacity is counted in half voxels (`FUN_1402f81e0`): a voxel holding a slope whose
-//!   normal has a vertical (z) part counts half, any other voxel whole; 1.5625 units per voxel
-//!   (15.625 litres as the game shows it, see `vehicle::water::LITRES_PER_UNIT`).
+//! - Its capacity isn't its volume: the game counts half voxels up each z column, between the
+//!   pieces that face up and those that face down (`FUN_14035b1a0`, 1.15.33; see [`units`]). A
+//!   voxel cut by a slope without a z part counts whole, and a piece covering only part of a
+//!   z face still ends the column there, however much room there is beyond it. 1.5625 units per
+//!   voxel (15.625 litres as the game shows it, see `vehicle::water::LITRES_PER_UNIT`).
 //!
 //! Everything here works on a [`BodySnap`], in the body's voxel space.
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 use super::joint::{self, Opening, Trace};
@@ -308,8 +310,6 @@ pub struct FaceMap {
     own: HashMap<V3, [u8; 6]>,
     /// voxel -> the slopes cutting it
     cuts: HashMap<V3, Vec<Cut>>,
-    /// voxels cut by a slope with a vertical part (count half)
-    halves: HashSet<V3>,
     /// the sloped pieces, each in the voxel it cuts
     slopes: Vec<Slope>,
     /// faces that are walls because a door closes them (voxel, direction), for drawing
@@ -364,9 +364,6 @@ impl FaceMap {
                             Piece::CornerSlope { inverted } => (ones == 3, if inverted { 0.5 } else { -0.5 }),
                             _ => (false, 0.0),
                         };
-                        if valid && n[2] != 0 {
-                            map.halves.insert(p);
-                        }
                         if valid {
                             let area = if ones == 2 { AREA_EDGE_SLOPE } else { AREA_CORNER_SLOPE };
                             map.slopes.push(Slope { voxel: p, normal: n, at, area });
@@ -665,12 +662,6 @@ impl FaceMap {
     #[must_use]
     pub fn contains(&self, p: V3) -> bool {
         (0..3).all(|i| self.lo[i] <= p[i] && p[i] <= self.hi[i])
-    }
-
-    /// What a voxel adds to a compartment's capacity: 0.5 or 1.
-    #[must_use]
-    pub fn volume(&self, p: V3) -> f64 {
-        if self.halves.contains(&p) { 0.5 } else { 1.0 }
     }
 }
 
@@ -1014,8 +1005,76 @@ impl FaceMap {
     }
 }
 
-fn units(map: &FaceMap, cells: &HashSet<V3>) -> f64 {
-    cells.iter().map(|&p| map.volume(p)).sum::<f64>() * UNITS_PER_VOXEL
+/// The pieces of a voxel's column that a compartment meets there, by the way they face.
+#[derive(Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // four independent pieces, not a state
+struct Column {
+    /// a piece on the voxel's −z face (facing up, into it)
+    floor: bool,
+    /// a slope facing down
+    slope_down: bool,
+    /// a slope facing up
+    slope_up: bool,
+    /// a piece on the voxel's +z face (facing down, into it)
+    ceiling: bool,
+}
+
+/// The capacity (game fluid units) of the compartment made of `nodes`, with `holes` closed, the
+/// way the game counts it (`FUN_14035b1a0`, 1.15.33): up each z column, a floor or a slope facing up
+/// turns "inside" on, a slope facing down or a ceiling turns it off, and each half voxel passed
+/// while inside counts. Any piece on a z face does, even a triangle over half of it, so a column
+/// that goes on through the other half isn't counted from there to its next floor. That is less than
+/// the compartment holds, but it is what the game goes by.
+fn units(map: &FaceMap, nodes: impl IntoIterator<Item = Node>, holes: &HashSet<Hole>) -> f64 {
+    let mut columns: HashMap<(i32, i32), BTreeMap<i32, Column>> = HashMap::new();
+    // the last voxel the game looks at: one past the compartment's bounds, its walls included
+    let mut last = i32::MIN;
+    for (p, i) in nodes {
+        let cuts = map.cuts.get(&p).map_or(&[][..], Vec::as_slice);
+        // whether a piece on the face toward `d` is met from here
+        let met = |d: u8| {
+            let mask = map.quarters.get(&(p, d)).copied().unwrap_or(0);
+            if i == WHOLE {
+                return mask != 0 || holes.contains(&Hole { voxel: p, dir: d });
+            }
+            sample_step(i, d).is_none()
+                && reaches_face(cuts, i, d)
+                && (mask & quarter_at(usize::from(d >> 1), sample_pos(i)) != 0 || holes.contains(&Hole { voxel: p, dir: d }))
+        };
+        let c = columns.entry((p[0], p[1])).or_default().entry(p[2]).or_default();
+        c.floor |= met(5);
+        c.ceiling |= met(4);
+        if i != WHOLE {
+            for cut in cuts {
+                // which way the side of the slope seen from here faces
+                let up = (cut.normal[2] > 0.0) == cut.side(sample_pos(i));
+                c.slope_up |= cut.normal[2] != 0.0 && up;
+                c.slope_down |= cut.normal[2] != 0.0 && !up;
+            }
+        }
+        last = last.max(p[2].saturating_add(if c.ceiling { 2 } else { 1 }));
+    }
+    let mut halves = 0_u64;
+    for column in columns.values() {
+        let mut inside = false;
+        let mut z = i32::MIN;
+        for (&at, c) in column {
+            // voxels skipped since the last one the compartment reaches
+            if inside {
+                halves += 2 * u64::from(at.abs_diff(z));
+            }
+            inside |= c.floor;
+            halves += u64::from(inside);
+            inside = (inside && !c.slope_down) || c.slope_up;
+            halves += u64::from(inside);
+            inside &= !c.ceiling;
+            z = at.saturating_add(1);
+        }
+        if inside {
+            halves += 2 * u64::try_from(i64::from(last) - i64::from(z) + 1).unwrap_or(0);
+        }
+    }
+    halves as f64 * 0.5 * UNITS_PER_VOXEL
 }
 
 /// The compartment `start` is in. `limit` counts places reached (a voxel, or one of the
@@ -1053,12 +1112,12 @@ pub fn fill_at(map: &FaceMap, start: V3, at: [f64; 3], find_holes: bool, limit: 
         return Fill::TooBig;
     }
     if !f.escape {
-        let cells: HashSet<V3> = f.reached.into_iter().map(|(p, _)| p).collect();
+        let cells: HashSet<V3> = f.reached.iter().map(|&(p, _)| p).collect();
         // a space closed within the one voxel a slope cuts: inside a part, not a room
         if cells.len() == 1 && map.is_cut(start) {
             return Fill::Solid;
         }
-        let units = units(map, &cells);
+        let units = units(map, f.reached, &HashSet::new());
         return Fill::Sealed { cells, units };
     }
     if !find_holes {
@@ -1306,7 +1365,8 @@ fn cut(map: &FaceMap, cubes: &Cubes, inner: &dyn Fn(usize) -> bool, is_out: &dyn
             }
         }
     }
-    let units = units(map, &cells);
+    let kept = g.nodes.iter().zip(&beyond).filter(|&(_, &b)| !b).map(|(&n, _)| n);
+    let units = units(map, kept, &holes);
     let mut holes: Vec<Hole> = holes.into_iter().collect();
     holes.sort_unstable_by_key(|h| (h.voxel, h.dir));
     Parted::Done(Fill::Open { holes, closed: true, cells, units })
@@ -1537,6 +1597,30 @@ mod tests {
     }
 
     #[test]
+    fn a_triangle_across_a_column_ends_it() {
+        // wedges lying along z on the floor, from the middle of the room to its +z wall: their open
+        // halves are part of the room, but the first one's triangle faces −z, so the game stops
+        // counting the column there
+        let lying = [0, 0, 1, 0, 1, 0, -1, 0, 0];
+        let mut body = shell(&[]);
+        body.comps.extend((0..=2).map(|z| Comp { addr: 0, pos: [0, -2, z], m: lying, def: wedge(), own_buoy: None }));
+        let Fill::Sealed { cells, units } = fill(&FaceMap::build(&body), [0; 3], false, 10_000) else { panic!("not sealed") };
+        assert_eq!(cells.len(), 125);
+        assert!((units - 122.0 * UNITS_PER_VOXEL).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_vertical_slope_counts_whole() {
+        // the same wedges the whole length of the room: the end wall is each column's floor
+        let lying = [0, 0, 1, 0, 1, 0, -1, 0, 0];
+        let mut body = shell(&[]);
+        body.comps.extend((-2..=2).map(|z| Comp { addr: 0, pos: [0, -2, z], m: lying, def: wedge(), own_buoy: None }));
+        let Fill::Sealed { cells, units } = fill(&FaceMap::build(&body), [0; 3], false, 10_000) else { panic!("not sealed") };
+        assert_eq!(cells.len(), 125);
+        assert!((units - 125.0 * UNITS_PER_VOXEL).abs() < 1e-9);
+    }
+
+    #[test]
     fn triangle_leaves_half_a_face_open() {
         // in the +x wall: its triangles cover the solid half of the ±x faces only, so the room
         // gets into the empty half through the inner face and out through the outer one
@@ -1612,7 +1696,7 @@ mod tests {
                 Fill::Solid => "solid".to_owned(),
                 Fill::Outside => "outside".to_owned(),
                 Fill::TooBig => "too big".to_owned(),
-                Fill::Sealed { cells, .. } => format!("sealed, {} voxels", cells.len()),
+                Fill::Sealed { cells, units } => format!("sealed, {} voxels, {} L", cells.len(), units * 10.0),
                 Fill::Open { holes, closed, cells, .. } => {
                     let mut h: Vec<_> = holes.iter().map(|h| (h.voxel, h.dir)).collect();
                     h.sort_unstable();
