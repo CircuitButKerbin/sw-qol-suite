@@ -12,11 +12,15 @@ This fork includes improvents for running within proton, and several utilities f
 - Overlays for pipes, and modular component connections.
 
 ## READ THIS FIRST
-swQolSuite uses low level techniques (DLL injection + runtime patching) to modify the game since there's no other way to do it.<br/>
+swQolSuite uses low level techniques (DLL injection + runtime patching) to modify the game since there's no other way to do it.
+
 Due to the nature of these methods, there is **NO** guarantee about stability.
 
+### SWML Users
+SWML support is currently experimental, and only on the nightly branch (0.5.0-nightly).
+
 ### Note to users of mod-loading frameworks
-swQolSuite can make no guarentees about it's stability when used along-side other injected mods. 
+swQolSuite can make no guarentees about its stability when used alongside other injected mods. 
 
 <br/>
 
@@ -35,13 +39,21 @@ Stablity during injecting/ejection has been improved, but may still be unstable.
 ## Download
 For releases, see [Releases](../../releases).<br/>
 For dev builds: sign in to GitHub, go [here](https://github.com/CircuitButKerbin/sw-qol-suite/actions/workflows/autobuild.yml?query=branch%3Anightly+is%3Asuccess), click the latest one, scroll down to "Artifacts" and download it.<br/>
-Or download the latest at https://nightly.link/CircuitButKerbin/sw-qol-suite/workflows/autobuild/nightly<br/>
-Unzip and run swqols-inject.exe to run.
+Or download the latest nightly build at https://nightly.link/CircuitButKerbin/sw-qol-suite/workflows/autobuild/nightly<br/>
+For SWML, download the zip with `swml` in the name, and install it like anyother SWML mod.
+For standalone users, unzip and run swqols-inject.exe to inject the mod into the game.
 
 To check that a download was built by this repository's GitHub workflow, run `gh attestation verify <file> -R CircuitButKerbin/sw-qol-suite` on the zip, DLL file, or the injector (requires the [GitHub CLI](https://cli.github.com)).
 
+### Versioning
+Versions use the format _major_._minor_._patch_-_stage_+XG-JEB.git._git-revision_._build-hash_.
+
+Nightly are versioned based on git revision. For example, `0.5.0-nightly+XG-JEB.git.34aa249.d6be5ab5` and `0.5.0-nightly+XG-JEB.git.9fa96b4.93fee0a3` are both `0.5.0-nightly`, but `9fa96b4` is newer than `34aa249`.
+
+For those unfamilar with git, you can check by seeing if your revision matches the latest at https://github.com/CircuitButKerbin/sw-qol-suite/commit/nightly
+
 ### Building on NixOS
-`shell.nix` has what the build needs: run `nix-shell`, then `cargo xwin build --release`. The DLL and the injector end up in `target/x86_64-pc-windows-msvc/release`.
+`shell.nix` has all the nixpkgs needed to build. Run `nix-shell`, then `cargo xwin build --release`. The build artifiacts can be found in `target/x86_64-pc-windows-msvc/release`.
 
 ## Basic Usage
 Launch Stormworks, and run `swqols-inject.exe`<br/>
@@ -70,13 +82,15 @@ The main window can open the following windows:
 
 ### Cheat Sheet
   Numpad controls the placement transform. Each key maps to the 3x3 matrix. Holding LAlt and pressing decreases the value. Regular presses increases it. Pressing U, I, O while holding shift does a corrected (global) flip of the transform, you can also use the buttons under the transform panel.
-  <br>
+
   The color wheel can be changed from an square to a triangle by right-clicking. Save Config remembers the choice.
+  
   The paintblock selection tool is easy to miss: open it with the Sign Paint button at the bottom of the Editor Tools tab.
+
   If you prefer the old location of placement transform matrix, toggle "Placement Transform Below Tweaks" in Preferences.
-  <br>
+
   You can quick-load/import vehicle files anywhere on disk using the Load File and Import File buttons in the Editor Tools tab.
-  <br>
+
   Overlays are switched on and off in their own window, opened with the Overlays button in the Editor Tools tab. The Settings button below them opens a window with a tab for each overlay.
 
 ## Game Updates
@@ -90,6 +104,9 @@ Licensed under either of
    ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 at your option.
+
+## Supporting
+If you like this project, and would like to support its development, consider buying me an coffee on [Ko-Fi](https://Ko-fi.com/khaumi)
 
 ## Contribution
 Unless you explicitly state otherwise, any contribution intentionally submitted
